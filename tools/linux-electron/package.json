@@ -1,0 +1,91 @@
+{
+  "name": "flowhmr-linux",
+  "version": "0.1.0",
+  "description": "FlowHMR Linux desktop shell (Electron) - reuses the existing web UI and Python backend",
+  "homepage": "https://github.com/xiaoerofficial021-collab/FlowHMR-Windows",
+  "main": "dist/main/index.js",
+  "author": { "name": "FlowHMR contributors", "email": "flowhmr@example.com" },
+  "license": "Apache-2.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "watch": "tsc -p tsconfig.json --watch",
+    "start": "npm run build && electron . --no-sandbox",
+    "dev": "npm run build && electron . --no-sandbox --dev",
+    "dist": "npm run build && electron-builder --linux",
+    "dist:appimage": "npm run build && electron-builder --linux AppImage",
+    "dist:deb": "npm run build && electron-builder --linux deb",
+    "dist:appimage:cn": "npm run build && ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ electron-builder --linux AppImage",
+    "test:backend": "node scripts/test-backend.js",
+    "test:venv": "node scripts/test-venv-detection.js"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "electron": "45.7.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.2"
+  },
+  "build": {
+    "appId": "com.flowhmr.desktop.linux",
+    "productName": "FlowHMR",
+    "directories": {
+      "output": "../../dist-linux",
+      "buildResources": "resources"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "..",
+        "to": "flowhmr",
+        "filter": [
+          "app.py",
+          "run_v2m_demo_generation.py",
+          "train_v2m.py",
+          "requirements*.txt",
+          "README.md",
+          "LICENSE",
+          "THIRD_PARTY_NOTICES.md",
+          "FlowHMR-Version.txt",
+          "flowhmr/**/*",
+          "tools/**/*",
+          "configs/**/*",
+          "assets/**/*",
+          "third_party/**/*",
+          "data/**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc",
+          "!**/.git/**",
+          "!**/node_modules/**",
+          "!**/output/**",
+          "!**/.cache/**"
+        ]
+      }
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Multimedia",
+      "icon": "resources/icon.png",
+      "desktop": {
+        "Name": "FlowHMR",
+        "Comment": "Local video motion capture",
+        "StartupWMClass": "FlowHMR"
+      }
+    },
+    "appImage": {
+      "artifactName": "FlowHMR-${version}-x86_64.AppImage"
+    },
+    "deb": {
+      "artifactName": "flowhmr_${version}_amd64.deb",
+      "maintainer": "FlowHMR contributors <flowhmr@example.com>"
+    }
+  }
+}

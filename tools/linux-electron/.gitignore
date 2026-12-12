@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.log
+*.png
+!resources/icon.png
+.test-*
+.venv-test-*
