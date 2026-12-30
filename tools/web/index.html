@@ -219,6 +219,11 @@
         </div>
         <button type="button" class="toggle" id="optCrossing" role="switch" aria-label="人物交叉优化（实验性）" aria-checked="false" aria-describedby="crossingHint" data-i18n-label="crossing.title"><span class="toggle-knob"></span></button>
       </div>
+      <div class="crossing-region hidden" id="crossingRegion">
+        <button type="button" class="btn-secondary small" id="crossingDraw" aria-controls="previewCanvas" aria-describedby="crossingRegionHint" data-i18n="crossing.draw">框选开场范围</button>
+        <button type="button" class="link-btn danger hidden" id="crossingClear" data-i18n="crossing.clear">清除范围</button>
+        <p class="setting-help" id="crossingRegionHint" role="status" data-i18n="crossing.region_hint">只选开场时检测框中心在范围内的人，始终用完整画面跟踪。</p>
+      </div>
       <hr class="property-divider">
       <p class="setting-help" id="rangeSummary"></p>
       <button type="button" class="btn-primary block run-btn" id="btnSubmit" disabled data-i18n="settings.generate">生成 3D 动作</button>

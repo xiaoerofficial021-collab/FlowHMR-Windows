@@ -2,7 +2,8 @@
 // overlays selection boxes, measured landmarks and the paired motion on the same canvas.
 import { $, show, personColor } from "./utils.js";
 import { message as m, setText } from "./i18n.js";
-import { drawPose, overlayMatches } from "./preview-overlay.js";
+import { drawPose, overlayMatches, videoLayout } from "./preview-overlay.js";
+import { initCrossingRegion } from "./crossing-region.js";
 
 export function initPreview(bus) {
   const video = $("previewVideo");
@@ -42,8 +43,10 @@ export function initPreview(bus) {
     timeOf: (frame, fps = 30) => (origin ?? 0) + frame / fps,
   };
 
+  const crossingRegion = initCrossingRegion({ video, canvas, clock, refreshOverlay, syncControls });
+
   function syncControls() {
-    const visible = !!baseSrc && (stage.matches(":hover") || video.matches(":focus-visible") ||
+    const visible = !!baseSrc && !crossingRegion.editing && (stage.matches(":hover") || video.matches(":focus-visible") ||
       noHover.matches || document.fullscreenElement === video);
     if (video.controls !== visible) video.controls = visible;
   }
@@ -169,15 +172,6 @@ export function initPreview(bus) {
     return c.boxes[a].map((v, k) => v + (c.boxes[b][k] - v) * t);
   }
 
-  // Map video pixels to CSS coordinates, accounting for object-fit: contain.
-  function layout() {
-    const cw = video.clientWidth, ch = video.clientHeight;
-    const vw = video.videoWidth, vh = video.videoHeight;
-    if (!vw || !vh || !cw || !ch) return null;
-    const s = Math.min(cw / vw, ch / vh);
-    return { s, ox: (cw - vw * s) / 2, oy: (ch - vh * s) / 2, cw, ch };
-  }
-
   function drawBox(L, box, color, label, strong) {
     const [x1, y1, x2, y2] = box;
     const rx = x1 * L.s + L.ox, ry = y1 * L.s + L.oy, rw = (x2 - x1) * L.s, rh = (y2 - y1) * L.s;
@@ -205,14 +199,18 @@ export function initPreview(bus) {
     ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
     // Candidate boxes are the selection UI and must stay interactive.
     const choosing = candidates.length > 0;
-    show("previewToggle", !!baseSrc && !choosing && !!(tracks.length || locked || overlays.length));
+    const hasOverlays = !!baseSrc && !choosing && !!(tracks.length || locked || overlays.length);
+    show("previewToggle", hasOverlays);
     const f = presentedFrame ?? Math.max(0, clock.frameAt(video.currentTime));
     const poses = clock.ready && !choosing ? overlays.filter(data => overlayMatches(data, video)) : [];
     show("previewLegend", poses.length > 0);
     show("previewProjection", poses.some(data => data.projected?.[f - data.start]?.some(Boolean)));
-    if (!choosing && !toggle.checked) return;
-    const L = layout();
+    const L = videoLayout(video);
     if (!L) return;
+    if (!choosing) {
+      if (crossingRegion.editing || !hasOverlays || toggle.checked) crossingRegion.draw(ctx, L, f);
+      if (crossingRegion.editing || !toggle.checked) return;
+    }
     if (candidates.length) {
       candidates.forEach((c, i) => {
         const b = boxAt(c, f);
@@ -310,7 +308,7 @@ export function initPreview(bus) {
   // Click on a box to pick that person.
   canvas.addEventListener("click", (e) => {
     if (!pickable || !candidates.length) return;
-    const L = layout();
+    const L = videoLayout(video);
     if (!L) return;
     const r = canvas.getBoundingClientRect();
     const x = (e.clientX - r.left - L.ox) / L.s, y = (e.clientY - r.top - L.oy) / L.s;
@@ -368,6 +366,7 @@ export function initPreview(bus) {
     clear,
     video,
     clock,
+    crossingRegion,
     retryPlayback,
     showPreviewIssue,
     get temporaryMute() { return muteBeforePicking !== null; },
