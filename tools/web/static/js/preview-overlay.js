@@ -2,6 +2,15 @@
 const edges = [[0, 1], [0, 2], [2, 4], [1, 3], [3, 5], [0, 6], [1, 7], [6, 7],
   [6, 8], [8, 10], [7, 9], [9, 11]];
 
+// The browser exposes the displayed orientation in videoWidth/videoHeight.
+// All boxes use the image inside object-fit: contain, excluding any bars.
+export function videoLayout({ clientWidth: cw, clientHeight: ch, videoWidth: vw, videoHeight: vh }) {
+  if (!vw || !vh || !cw || !ch) return null;
+  const s = Math.min(cw / vw, ch / vh);
+  const width = vw * s, height = vh * s;
+  return { s, ox: (cw - width) / 2, oy: (ch - height) / 2, width, height };
+}
+
 export function overlayMatches(data, video) {
   return data?.fps === 30 && data.image_size_hw?.[0] === video.videoHeight &&
     data.image_size_hw?.[1] === video.videoWidth && data.observed?.length === data.end - data.start + 1;

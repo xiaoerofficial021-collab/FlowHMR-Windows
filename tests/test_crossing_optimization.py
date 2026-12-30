@@ -1,9 +1,12 @@
 """GUI crossing-optimisation toggle: parameter plumbing, seed selection, wiring."""
 import json
+from io import BytesIO
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import torch
@@ -11,6 +14,7 @@ import torch
 from flowhmr import model_files as files
 from flowhmr.model_inventory import model_inventory
 from flowhmr.pipeline.v2m_inference import _clip_prepared_tracks
+from flowhmr.utils import sam2_crossing_inputs as crossing
 from flowhmr.utils.runtime_video_processing import TrackInfo
 from flowhmr.utils.sam2_crossing_inputs import (
     CrossingInputsError, _bf16_autocast, check_mask_quality, choose_anchor_frame,
@@ -45,6 +49,26 @@ class SeedSelectionTest(unittest.TestCase):
         tracks = [track(index, 0, 30, [index * 80, 0, index * 80 + 60, 200]) for index in range(1, 8)]
         with self.assertRaises(CrossingInputsError):
             select_seed_tracks(tracks, max_people=6)
+
+    def test_region_precedes_limit_and_preserves_full_tracks(self):
+        dancers = [track(i, 0, 30, [i*100, 0, i*100+60, 200]) for i in range(1, 6)]
+        crowd = [track(6, 0, 30, [100, 275, 180, 310]), track(7, 0, 30, [0, 0, 40, 200])]
+        dancers[0].bboxes[0] += 300  # one noisy opening box
+        dancers[0].bboxes[10:] += 300  # leaves the rectangle later
+        before = dancers[0].bboxes.copy()
+        with self.assertRaises(CrossingInputsError):
+            select_seed_tracks(dancers + crowd)
+        with self.assertRaises(CrossingInputsError):
+            select_seed_tracks(dancers + crowd, region_xyxy=(0, 0, 700, 400))
+        seeds = select_seed_tracks(dancers + crowd, region_xyxy=(130, 40, 530, 160))
+        self.assertEqual([item.track_id for item in seeds], [1, 2, 3, 4, 5])
+        np.testing.assert_array_equal(seeds[0].bboxes, before)
+
+    def test_synthetic_endpoints_do_not_vote(self):
+        person = track(1, 0, 30, [50, 50, 100, 200])
+        person.bboxes[:9] += 300
+        person.observed_frames = person.frames[9:]
+        self.assertEqual(len(select_seed_tracks([person], region_xyxy=(0, 0, 100, 150))), 1)
 
     def test_requires_a_common_opening_frame(self):
         with self.assertRaises(CrossingInputsError):
@@ -86,6 +110,23 @@ class ParameterTest(unittest.TestCase):
         restored = {**server.DEFAULT_PARAMS, "hamer": True}
         self.assertFalse(restored["crossing_opt"])
 
+    def test_region_form_json_and_rerun(self):
+        region = [0, .1, .9, 1]
+        for value in (json.dumps(region), region):
+            p = server.parse_params(dict(crossing_opt=True, crossing_seed_region=value))
+            self.assertEqual(p["crossing_seed_region"], region)
+            self.assertEqual(server.parse_params({}, p)["crossing_seed_region"], region)
+            for clear in (None, "", "null"):
+                self.assertIsNone(server.parse_params(dict(crossing_seed_region=clear), p)["crossing_seed_region"])
+            self.assertIsNone(server.parse_params(dict(crossing_opt=False), p)["crossing_seed_region"])
+
+    def test_invalid_regions(self):
+        for bad in ("bad", {}, [0, 1], [False, 0, 1, 1], [0, 0, 1, 2], [-1, 0, 1, 1],
+                    [0, .5, 1, .5], [.9, 0, .2, 1], [0, 0, float("nan"), 1]):
+            with self.subTest(bad=bad), self.assertRaises(server.UserMessage) as error:
+                server.parse_params(dict(crossing_opt=True, crossing_seed_region=bad))
+            self.assertEqual(error.exception.code, "param_crossing_seed_region")
+
 
 class TrimCompatibilityTest(unittest.TestCase):
     def test_prepared_tracks_are_clipped_to_the_requested_window(self):
@@ -108,6 +149,67 @@ class CacheReuseTest(unittest.TestCase):
     def test_missing_cache_is_not_reported_ready(self):
         with self.subTest():
             self.assertFalse(server._crossing_inputs_ready(str(Path("missing-cache")), "video.mp4"))
+
+    def test_region_filters_prompts_but_propagates_at_full_resolution(self):
+        # Exercise real manifest writing and validation, without model weights.
+        people = [track(1, 0, 19, [10, 10, 30, 70]), track(2, 0, 19, [60, 10, 80, 70]),
+                  track(3, 0, 19, [20, 80, 40, 96])]
+        processor = Mock()
+        processor.detect_and_track.return_value = SimpleNamespace(tracks=people)
+        processor.get_video_meta.return_value = SimpleNamespace(width=160, height=100, total_frames=20)
+        region = [0, .2, .5, .6]
+
+        def propagate(predictor, frames, work, anchor, prompts, total, width, height, *args, **kwargs):
+            self.assertEqual(prompts, [[10, 10, 30, 70], [60, 10, 80, 70]])
+            self.assertEqual((width, height), (160, 100))
+            for i, (x, y, u, v) in enumerate(prompts, 1):
+                mask = np.zeros((total, height, width), np.uint8)
+                mask[:, int(y):int(v), int(x):int(u)] = 1
+                np.save(work / f"object_{i}_masks.npy", np.packbits(mask.reshape(total, -1), axis=1))
+            return np.stack([t.bboxes for t in people[:2]]), np.full((2, total), 1200)
+
+        with (TemporaryDirectory() as work, patch.object(crossing, "_repo_root", return_value=Path(work)),
+              patch("flowhmr.sam2_setup.crossing_issue", return_value=None),
+              patch("flowhmr.utils.sam2_builder.build_video_predictor"),
+              patch.object(crossing, "_extract_frames"), patch.object(crossing, "_propagate_masks", propagate)):
+            video, cache = Path(work)/"video.mp4", Path(work)/"sam2_inputs"
+            video.write_bytes(b"fixture")
+            weights = Path(work)/crossing.SAM2_CHECKPOINT
+            weights.parent.mkdir(parents=True)
+            weights.touch()
+            crossing.prepare_crossing_inputs(processor, video, cache, max_people=2, seed_region=region)
+            meta = json.loads((cache/"manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["seed_bytetrack_ids"], [1, 2])
+            self.assertTrue(server._crossing_inputs_ready(cache, video, region))
+            self.assertFalse(server._crossing_inputs_ready(cache, video, None))
+            with self.assertRaisesRegex(CrossingInputsError, "不足"):
+                crossing.prepare_crossing_inputs(processor, video, cache, seed_region=[0, 0, .2, .7])
+
+    def test_rerun_region_change_drops_masks_selection_and_conditioning(self):
+        region = [0, 0, 1, .7]
+        with (TemporaryDirectory() as work,
+              patch.object(server, "ARGS", SimpleNamespace(work_dir=work, device="cuda")),
+              patch.object(server, "JOBS", {}), patch.object(server, "MEMBER_DIRS", {}),
+              patch.object(server.RUNTIME, "summary", return_value={"ready": True}),
+              patch.object(server, "enqueue"), server.app.test_client() as client):
+            reply = client.post("/api/upload", data={"video": (BytesIO(b"fixture"), "stage.mp4"),
+                                "crossing_opt": "true", "crossing_seed_region": json.dumps(region)})
+            self.assertEqual(reply.status_code, 200)
+            job_id = reply.json["job_id"]
+            server.JOBS[job_id].update(status="done", selected_person=1)
+            sub = Path(work, job_id, server.SUB)
+            (sub/"sam2_inputs").mkdir(parents=True)
+            (sub/"sam2_inputs/manifest.json").touch()
+            np.savez(sub/"input_bbox.npz", bbox=[1], start_end=[0, 20])
+            (sub/"input_sam3d_feat_static.pt").touch()
+            for value, reuse in [(region, True), ([0, 0, .5, 1], False), (None, False)]:
+                result = client.post(f"/api/jobs/{job_id}/rerun", json={"crossing_seed_region": value})
+                self.assertEqual(result.status_code, 200)
+                job = server.JOBS[result.json["job_id"]]
+                self.assertEqual(job["selected_person"], 1 if reuse else None)
+                dst = Path(work, job["id"], server.SUB)
+                for key in ("sam2_inputs/manifest.json", "input_bbox.npz", "input_sam3d_feat_static.pt"):
+                    self.assertEqual((dst/key).exists(), reuse, key)
 
 
 class PrecisionFallbackTest(unittest.TestCase):

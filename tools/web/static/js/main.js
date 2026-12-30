@@ -52,6 +52,7 @@ const bus = createBus();
 initLayout();
 let info = null;
 let currentJob = null;
+let jobEditable = false;
 let loadedResult = null;
 let paramsShownFor = null;
 let restoreParameterDraft = false;
@@ -73,6 +74,7 @@ document.addEventListener("click", (event) => {
 const progress = initProgress();
 const person = initPersonSelect(bus);
 const preview = initPreview(bus);
+const { crossingRegion } = preview;
 const loadOverlay = createOverlayLoader(api.getPreviewOverlay, preview.setOverlays);
 const viewer = initViewer(preview);
 window.addEventListener('flowhmr:server-update', event => {
@@ -174,12 +176,13 @@ bus.on("file:selected", (file) => {
     viewer.setStatus(m("view.new_video"));
   }
   params.newSource();
+  crossingRegion.reset();
   trim.begin();
   preview.showLocal(file);
   syncSubmit();
 });
 bus.on("file:cleared", () => {
-  if (!currentJob) { trim.clear(); preview.clear(); }
+  if (!currentJob) { trim.clear(); crossingRegion.reset(); preview.clear(); }
   syncSubmit();
 });
 bus.on("preview:pick", (i) => person.select(i));
@@ -187,7 +190,7 @@ bus.on("person:confirmed", () => poll());
 bus.on("person:reselect", () => rerunCurrent({ reselect_person: true }));
 
 $("btnSubmit").addEventListener("click", submit);
-$("btnDefaults").addEventListener("click", () => params.reset());
+$("btnDefaults").addEventListener("click", () => { params.reset(); crossingRegion.reset(); });
 $("btnAlignScene").addEventListener("click", async () => {
   const id = currentJob;
   if (!id) return;
@@ -232,6 +235,11 @@ function syncSubmit() {
   btn.disabled = submitting || (!needsRuntime && !upload.getFile());
   setText(btn, m(submitting ? "job.submitting" : needsRuntime ? "runtime.setup" : "settings.generate"));
   $("btnRerun").disabled = $("btnSafeRerun").disabled = $("personReselect").disabled = submitting;
+  crossingRegion.setEditable(!submitting && (!!upload.getFile() || jobEditable));
+}
+
+function sourceParams() {
+  return { ...trim.read(), crossing_seed_region: crossingRegion.read() };
 }
 
 async function submit() {
@@ -239,7 +247,7 @@ async function submit() {
   const file = upload.getFile();
   if (!file) return;
   let p;
-  try { p = { ...params.read(), ...trim.read() }; } catch (e) { upload.setError(e); return; }
+  try { p = { ...params.read(), ...sourceParams() }; } catch (e) { upload.setError(e); return; }
   submitting = true;
   syncSubmit();
   resetJobView();
@@ -258,7 +266,9 @@ async function submit() {
 async function rerun(jobId, overrides = {}) {
   if (submitting) return;
   if (info?.runtime?.supported && !info.runtime.ready) { runtime.open(); return; }
-  const p = { ...params.read(overrides), ...(jobId === currentJob ? trim.read() : {}), ...overrides };
+  // A different history row inherits its own source settings on the server.
+  const current = jobId === currentJob && paramsShownFor === jobId;
+  const p = { ...params.read(overrides), ...(current ? sourceParams() : {}), ...overrides };
   submitting = true;
   syncSubmit();
   try {
@@ -274,6 +284,7 @@ function resetJobView() {
   motionExport.clear();
   pollVersion++;
   currentJob = null;
+  jobEditable = false;
   loadedResult = null;
   currentRevision = null;
   person.reset();
@@ -370,12 +381,15 @@ async function poll() {
   void loadOverlay(job);
   person.update(job);
   trim.setSource(job.source_frames);
-  trim.setEditable(!ACTIVE.has(job.status));
+  jobEditable = !ACTIVE.has(job.status);
+  trim.setEditable(jobEditable);
   if (paramsShownFor !== id) {
     params.openJob(id, job.params, job.correction, restoreParameterDraft);
     trim.apply(job.params);
+    crossingRegion.reset(job.params.crossing_seed_region);
     paramsShownFor = id;
   }
+  syncSubmit();
   if (job.status === "done" && loadedResult !== id) {
     loadedResult = id;
     params.suggestCorrectionHeight(job.correction);

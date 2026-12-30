@@ -220,7 +220,10 @@ export function uploadVideo(file, params, onProgress) {
   return new Promise((resolve, reject) => {
     const form = new FormData();
     form.append("video", file);
-    for (const [k, v] of Object.entries(params)) form.append(k, String(v));
+    for (const [k, v] of Object.entries(params)) {
+      if (k === "crossing_seed_region") form.append(k, v == null ? "" : JSON.stringify(v));
+      else form.append(k, String(v));
+    }
     const xhr = new XMLHttpRequest();
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);

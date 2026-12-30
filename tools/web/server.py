@@ -403,7 +403,7 @@ DEFAULT_PARAMS = {
     "sole_fit": True, "sole_fit_strength": SOLE_FIT_REFERENCE_STRENGTH,
     "smoothing_frames": 0.12, "hamer": False, "hamer_stride": 1,  # 0.04 on the 0–1 slider
     "hand_smooth_strength": 15.0, "hand_smooth_preset": "auto",
-    "torso_opt": False, "crossing_opt": False,
+    "torso_opt": False, "crossing_opt": False, "crossing_seed_region": None,
 }
 
 
@@ -430,6 +430,22 @@ def _read_sole_fit_strength(settings):
     if isinstance(raw, bool) or not 0.0 <= value <= 1.0:
         raise UserMessage("脚掌贴地强度须为 0 到 1 的数字。", "param_sole_fit")
     return value
+
+
+def _crossing_seed_region(value):
+    """Multipart uploads send a JSON string; reruns send the array or null."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value else None
+        except (ValueError, RecursionError):
+            raise UserMessage("人物交叉优化选框无效。", "param_crossing_seed_region") from None
+    if value is None:
+        return None
+    if (not isinstance(value, list) or len(value) != 4
+            or not all(type(x) in (int, float) and 0 <= x <= 1 for x in value)
+            or value[0] >= value[2] or value[1] >= value[3]):
+        raise UserMessage("人物交叉优化选框无效。", "param_crossing_seed_region")
+    return list(map(float, value))
 
 
 def parse_params(src, base=None):
@@ -510,6 +526,8 @@ def parse_params(src, base=None):
         raise UserMessage("遮挡与颤动抑制须选择自动、关闭、标准或强力。", "param_hand_smooth_preset")
 
     vggt_interval = number("vggt_interval", int, 0, 120)
+    crossing = _to_bool(src.get("crossing_opt"), base["crossing_opt"])
+    region = src.get("crossing_seed_region", base["crossing_seed_region"])
     return {
         "seed": number("seed", int, 0, 2 ** 31 - 1),
         "cfg_scale": number("cfg_scale", float, 0.0, 10.0),
@@ -533,7 +551,8 @@ def parse_params(src, base=None):
         "sole_fit_strength": sole_fit_strength,
         "static_camera": _to_bool(src.get("static_camera"), base["static_camera"] and vggt_interval == 0),
         "torso_opt": _to_bool(src.get("torso_opt"), base["torso_opt"]),
-        "crossing_opt": _to_bool(src.get("crossing_opt"), base["crossing_opt"]),
+        "crossing_opt": crossing,
+        "crossing_seed_region": _crossing_seed_region(region) if crossing else None,
     }
 
 
@@ -1144,7 +1163,7 @@ def run_torso_optimization(job_id, engine, params, sub_dir, result, standard_mot
     return metrics
 
 
-def _crossing_inputs_ready(directory, video_path):
+def _crossing_inputs_ready(directory, video_path, seed_region=None):
     """True when a prepared crossing cache matches this job's working video."""
     if not os.path.isfile(os.path.join(directory, "manifest.json")):
         return False
@@ -1156,7 +1175,7 @@ def _crossing_inputs_ready(directory, video_path):
         for stream in streams.values():
             stream.close()
         # Caches written by earlier hand-run experiments are not trusted here.
-        if meta.get("producer") != "gui_crossing_v1":
+        if meta.get("producer") != "gui_crossing_v1" or meta.get("seed_region") != seed_region:
             shutil.rmtree(directory, ignore_errors=True)
             return False
         # A cache built with a different crop policy must be rebuilt, not reused.
@@ -1169,7 +1188,7 @@ def _crossing_inputs_ready(directory, video_path):
         return False
 
 
-def _run_crossing_optimization(job_id, engine, on_progress):
+def _run_crossing_optimization(job_id, engine, on_progress, seed_region=None):
     """Experimental: prepare SAM2 masks, causal body boxes and merged identities.
 
     The result is written next to the working video, where ``process_video``
@@ -1195,11 +1214,11 @@ def _run_crossing_optimization(job_id, engine, on_progress):
             torch.cuda.empty_cache()
         canonical = engine.proc.transcode(input_video(job_id), backup_dir=sub_dir)
         # Batch children and reruns already carry a prepared cache in their job folder.
-        if _crossing_inputs_ready(target, canonical):
+        if _crossing_inputs_ready(target, canonical, seed_region):
             update_job(job_id, crossing_opt_used=True, crossing_opt_reason="cached")
             return True
         summary = prepare_crossing_inputs(
-            engine.proc, canonical, target, device=str(engine.device),
+            engine.proc, canonical, target, device=str(engine.device), seed_region=seed_region,
             progress=lambda fraction, message: on_progress(
                 StageName.DETECTION, 5 + int(fraction * 53), message),
             cancel_check=lambda: _raise_if_cancelled(job_id))
@@ -1347,7 +1366,7 @@ def run_job(job_id):
     if params.get("crossing_opt"):
         _raise_if_cancelled(job_id)
         update_job(job_id, message="人物交叉优化：准备 SAM2 分割与身份")
-        _run_crossing_optimization(job_id, engine, on_progress)
+        _run_crossing_optimization(job_id, engine, on_progress, params.get("crossing_seed_region"))
         _raise_if_cancelled(job_id)
     sub_dir = engine.process_video(
         input_video(job_id), job_dir(job_id), seed=params["seed"], cfg_scale=params["cfg_scale"],
@@ -2226,7 +2245,9 @@ def api_rerun(job_id):
         return api_error(e.code, str(e), 400, **e.params)
     src_sub = os.path.join(job_dir(job_id), SUB)
     bbox_name = f"{SUB}_bbox.npz"
-    reselect = _to_bool(body.get("reselect_person"), False)
+    # A new set of prompts can change the meaning of a selected track index.
+    region_changed = params["crossing_seed_region"] != src["params"].get("crossing_seed_region")
+    reselect = region_changed or _to_bool(body.get("reselect_person"), False)
     legacy_join = False
     if not reselect and src.get("track_fragments"):
         try:
@@ -2272,9 +2293,8 @@ def api_rerun(job_id):
                     _link_or_copy(path, os.path.join(dst_sub, name))
                 else:
                     shutil.copy2(path, dst_sub)
-        # The crossing cache only depends on the working video, not on detection
-        # settings, and it is re-validated against that video before reuse.
-        if params.get("crossing_opt") and os.path.isdir(os.path.join(src_sub, "sam2_inputs")):
+        # The crossing cache depends on the working video and the opening region.
+        if params.get("crossing_opt") and not region_changed and os.path.isdir(os.path.join(src_sub, "sam2_inputs")):
             _share_sam2_inputs(os.path.join(src_sub, "sam2_inputs"), os.path.join(dst_sub, "sam2_inputs"))
         person = src.get("selected_person")
         if person is not None and not reselect and os.path.isfile(os.path.join(dst_sub, f"{SUB}_bbox.npz")):
