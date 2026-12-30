@@ -135,10 +135,25 @@ def _pair_metrics(first, second):
     return float(centre_distance / height - .5 * iou), intersection / max(min(area_a, area_b), 1)
 
 
-def select_seed_tracks(tracks, *, max_people=MAX_PEOPLE):
-    """People present from the opening frames, ordered by first appearance."""
+def _starts_in_region(track, bounds):
+    # Use a few real observations so a single jittery first box cannot vote a
+    # person off the stage. Later movement must not affect seed eligibility.
+    boxes = track.bboxes
+    if track.observed_frames is not None:
+        boxes = boxes[np.isin(track.frames, track.observed_frames)]
+    if not len(boxes):
+        return False
+    opening = boxes[:10].astype(float)
+    x, y = np.median((opening[:, :2] + opening[:, 2:]) * .5, axis=0)
+    left, top, right, bottom = bounds
+    return left <= x <= right and top <= y <= bottom
+
+
+def select_seed_tracks(tracks, *, max_people=MAX_PEOPLE, region_xyxy=None):
+    """Select opening tracks, optionally by centre in a full-frame pixel rectangle."""
     seeds = [track for track in tracks
-             if int(track.frames.min()) <= SEED_FRAME_TOLERANCE and len(track.frames) >= MIN_SEED_FRAMES]
+             if int(track.frames.min()) <= SEED_FRAME_TOLERANCE and len(track.frames) >= MIN_SEED_FRAMES
+             and (region_xyxy is None or _starts_in_region(track, region_xyxy))]
     seeds.sort(key=lambda track: (int(track.frames.min()), -track.length, int(track.track_id)))
     if len(seeds) > max_people:
         raise CrossingInputsError(
@@ -263,12 +278,14 @@ def _propagate_masks(predictor, frames_dir, work, anchor, prompts, total, width,
 
 
 def prepare_crossing_inputs(processor, video_path, target_dir, *, device=None, max_people=MAX_PEOPLE,
-                            progress=None, cancel_check=None):
+                            progress=None, cancel_check=None, seed_region=None):
     """Build ``sam2_inputs`` for ``video_path`` and move it into ``target_dir``.
 
     ``processor`` is a ready ``VideoProcessor`` (reuses the GUI detector).  The
     returned dict summarises what was produced.  Body crops follow the current
     visible mask at body scale (no held position); see ``sam2_body_boxes``.
+    ``seed_region`` is a normalized xyxy rectangle. It filters initial prompts
+    only; propagation and identity matching still see the entire video.
     """
     video_path = str(video_path)
     target = Path(target_dir)
@@ -292,8 +309,14 @@ def prepare_crossing_inputs(processor, video_path, target_dir, *, device=None, m
     total, width, height = int(meta.total_frames), int(meta.width), int(meta.height)
     if total <= 0 or width <= 0 or height <= 0:
         raise CrossingInputsError("无法读取视频的帧数或分辨率")
-    seeds = select_seed_tracks(result.tracks, max_people=max_people)
+    bounds = None
+    if seed_region is not None:
+        left, top, right, bottom = seed_region
+        bounds = (left * width, top * height, right * width, bottom * height)
+    seeds = select_seed_tracks(result.tracks, max_people=max_people, region_xyxy=bounds)
     if len(seeds) < 2:
+        if seed_region is not None:
+            raise CrossingInputsError("选框内的初始人物不足 2 人，请扩大范围或清除选框")
         raise CrossingInputsError("只检测到一个人物，交叉优化没有意义")
     anchor, seeds, prompts = choose_anchor_frame(seeds)
     report(0.22, f"人物交叉优化：从第 {anchor} 帧建立 {len(seeds)} 个身份")
@@ -446,8 +469,10 @@ def prepare_crossing_inputs(processor, video_path, target_dir, *, device=None, m
                          sam2_object_ids=list(merge.sam2_object_ids), start=merge.start, end=merge.end)
                     for merge in resolution.merges],
             ambiguous_bytetrack_ids=list(resolution.ambiguous))
-        provenance["run_id"] = hashlib.sha256(json.dumps(
-            dict(mask_run=mask_run_id, people=people, policy=policy), sort_keys=True).encode()).hexdigest()
+        run = dict(mask_run=mask_run_id, people=people, policy=policy)
+        if seed_region is not None:
+            provenance["seed_region"] = run["seed_region"] = seed_region
+        provenance["run_id"] = hashlib.sha256(json.dumps(run, sort_keys=True).encode()).hexdigest()
         (work / "manifest.json").write_text(json.dumps(provenance, ensure_ascii=False, indent=2),
                                             encoding="utf-8")
         report(0.92, "人物交叉优化：检查身份一致性")
