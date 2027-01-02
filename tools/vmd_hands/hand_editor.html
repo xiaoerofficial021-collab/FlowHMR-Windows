@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; img-src data:">
+<title>手势修补 · 离线 VMD 编辑器</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1140px;padding:24px;background:#f3f5f3;color:#182e33;font:15px/1.6 "Microsoft YaHei",system-ui,sans-serif}
+header,nav,.row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+header{padding:0 0 18px}h1,h2,p{margin:0}h1{font-size:28px;letter-spacing:1px}h2{font-size:17px;margin-bottom:10px}
+small,.muted,footer{font-size:13px;color:#536969}.tag,b{color:#00796b}.tag{font:bold 13px monospace;letter-spacing:1px}
+main{display:grid;grid-template-columns:1.05fr 1fr;gap:16px;align-items:start}
+section{background:white;padding:20px;border:1px solid #dce5e3;border-radius:16px;margin-bottom:16px;min-width:0}
+button,.pick,input,select{font:inherit;padding:8px 11px;border:1px solid #c4d4d1;border-radius:8px;background:#fff;color:inherit;max-width:100%}
+button,.pick,select{cursor:pointer}button:hover,.pick:hover{background:#e1f5ee}button:disabled{opacity:.48;cursor:default}.primary,.primary:hover{background:#006e61;color:white;border-color:#006e61}.primary:hover{background:#005a50}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}input[type=number],select{width:100%;font-variant-numeric:tabular-nums}
+.grid button{width:100%;margin-top:6px;font-size:13px;color:#006e61}input[type=range]{width:100%;padding:0;accent-color:#00796b}
+#screen{margin:12px 0;position:relative;background:#142931;border-radius:12px;overflow:hidden;display:grid;place-items:center;color:#b3cece;min-height:230px;height:clamp(230px,33vh,395px)}
+video{width:100%;height:100%;position:absolute;inset:0;object-fit:contain}
+#empty{max-width:260px;text-align:center;font-size:14px;white-space:pre-wrap;padding:12px}
+#frame{width:95px}#vname,#status,#msg,#check,#timing,#log{font-size:13px;overflow-wrap:anywhere;white-space:pre-line}
+#status,#check{margin:12px 0;background:#edf6f3;padding:10px 12px;border-radius:8px}#msg{margin-top:10px;font-weight:600;color:#006e61}.error,.error b{color:#a1361e!important}
+details{margin-top:12px}summary{cursor:pointer;font-weight:600}details .row{flex-wrap:nowrap;margin:8px 0}details input{max-width:104px}
+.actions{display:flex;gap:8px;flex-wrap:wrap}.actions button{flex:1;white-space:nowrap}
+hr{border:none;border-top:1px solid #e0e9e7;margin:18px 0}#log{padding-left:22px;max-height:125px;overflow:auto;margin:4px 0}footer{margin:4px auto 15px}
+@media(max-width:760px){body{padding:14px}main{display:block}section{padding:14px}h1{font-size:23px}.grid{gap:7px}button,input,select{padding:7px}.grid button{font-size:12px}header{gap:3px}}
+</style>
+<header><div><div class="tag">FLOWHMR　/　VMD　30 FPS　·　手动编辑</div><h1>手势修补</h1></div><p class="muted">只在本机处理 · 不上传文件 · 另存副本</p></header>
+<p style="margin:0 0 14px;padding:12px 16px;border-left:4px solid #00796b;background:#e2efeb">这里用于手动编辑旧 VMD。要按模型检查关节活动范围，请在 FlowHMR 应用 PMX 后打开「手指修补 → 关节范围检查」。</p>
+<main>
+<div>
+<section>
+<h2><b>01</b>　打开动作文件</h2>
+<nav><button id="vbtn" class="primary">选择 VMD</button><button id="mbtn">添加参考视频（可选）</button></nav>
+<input id="vfile" type="file" hidden accept=".vmd"><input id="media" type="file" hidden accept="video/*">
+<div id="status" role="status">可直接拖入 FlowHMR 导出的 VMD。支持逐帧文件和使用线性插值的精简关键帧。</div>
+<div id="screen"><div id="empty">参考视频区\n可直接填写帧号，无需视频。\n这里不渲染骨架或修复效果。</div><video hidden id="video" controls muted playsinline></video></div>
+<div id="vname" class="muted"></div>
+<input id="seek" aria-label="VMD 时间轴" type="range" min="0" max="300" value="0">
+<div class="row"><button id="back">−1 帧</button><label>当前帧 <input id="frame" type="number" value="0" min="0"></label><button id="next">+1 帧</button></div>
+<div id="timing" class="muted"></div>
+<details><summary>校准视频起点</summary>
+<div class="row"><label>VMD 第 <input id="origin" type="number" min="0" value="0"> 帧</label><label>对应视频第 <input id="seconds" type="number" min="0" step="0.001" value="0"> 秒</label></div>
+<small>例如从原片第 5 秒开始捕捉，导出的 VMD 从第 0 帧开始，就填 0 和 5。视频按时间对齐，逐帧定位以 VMD 的 30 FPS 为准。</small>
+</details>
+</section></div>
+<div>
+<section>
+<h2><b>02</b>　选择修补方式</h2>
+<label>方式<select id="method"><option value="copy">借用一帧正确手势</option><option value="grip">握拳防反折</option><option value="palm">张手防反折</option><option value="wristCopy">仅手腕 · 借用一帧</option><option value="wristOffset">仅手腕 · 局部旋转</option></select></label>
+<p id="wristTip" hidden class="muted">仅调整选定侧的手腕旋转，手指会跟随手掌移动，各指节的局部旋转和手臂动作保留。借帧时选手腕方向正确且前臂姿态相近的样本。</p>
+<div id="wristControls" hidden>
+<div class="grid"><label>VMD 局部轴<select id="wristAxis"><option value="0">X</option><option value="1">Y</option><option value="2">Z</option></select></label><label>角度（°）<input id="wristDegrees" type="number" min="-90" max="90" step="any" value="5"></label></div>
+<small>在每帧原姿态上叠加。建议先试 ±5°，方向不对请撤销。双手使用相同轴和角度，镜像姿势可左右分开调。VMD 轴向可能与预览软件不同。</small>
+</div>
+<p id="palmTip" hidden class="muted">只选确认手指伸展的短片段。选整手时仅处理食指到小指，保留手腕与拇指，减少指根反弯和指尖侧扭。适用于常规 MMD 指骨轴。建议强度 80% 至 100%，两端渐变 6 至 10 帧。请在同一模型上查看，重复应用会叠加。</p>
+<p id="gripTip" hidden class="muted">仅用于确定正在握拳的片段。选择角色侧别和单根手指，或选整手处理食指到小指。忽略拇指和手腕。按每根手指的三节收拢方向，限制向后弯曲、侧扭和过卷。建议每端渐变 6 至 10 帧。适合常规 MMD 骨轴，需要另存后在同一个 PMX 上检查。重复应用会叠加。</p>
+<label id="gripPower" hidden>纠偏强度（%）<input type="number" id="strength" min="1" max="100" value="100"></label>
+<p id="copyTip" class="muted">在 Blender 中找到同一动作里手指正确的一帧，扣除导入偏移后填入样本帧。可用参考视频定位遮挡区间。</p>
+<div class="grid" style="margin-top:12px">
+<div><label>样本帧<input type="number" min="0" id="sample" value="0"></label><button data-pin="sample">取当前帧</button></div>
+<div><label>修补起帧<input type="number" min="0" id="start" value="1"></label><button data-pin="start">取当前帧</button></div>
+<div><label>修补止帧<input type="number" min="0" id="end" value="5"></label><button data-pin="end">取当前帧</button></div>
+</div>
+<hr>
+<div class="grid">
+<label>角色侧别<select id="side"><option>左</option><option>右</option><option>双</option></select></label>
+<label>范围<select id="finger"><option>整手</option><option>拇指</option><option>食指</option><option>中指</option><option>无名指</option><option>小指</option></select></label>
+<label>每端渐变帧<input type="number" id="fade" min="0" max="120" value="2"></label>
+</div>
+<p id="wristRow" style="margin:10px 0"><label><input id="wrist" type="checkbox"> 同时修补手腕旋转</label></p>
+<small>起止帧均包含在内。渐变设为 0 时整段按所选方式修补，短区间会自动缩短渐变。只修改选中关节的局部旋转。缺键时按原曲线补齐区间，并按需在两侧各补一帧以保护区间外的动作。</small>
+<div id="check">尚未载入 VMD。</div>
+<div class="actions"><button id="apply" class="primary" disabled>应用修补</button><button id="undo" disabled>撤销上一步</button><button id="save" disabled>另存副本</button></div>
+<div id="msg" role="status" aria-live="polite"></div>
+</section>
+<section>
+<h2><b>03</b>　已应用的修补 <span id="count">0</span></h2>
+<ol id="log"></ol>
+<small>可连续修补多个区间。样本取自当前编辑结果，重叠部分以后一次为准。另存后请在同一 PMX 上检查过渡和穿模。刷新或关闭页面会清空本次编辑。</small>
+</section></div>
+</main>
+<footer>适用于标准日文 MMD 指骨，拇指编号 0–2，其他手指 1–3。借用样本适合几帧内保持相似手势的片段。握拳转展掌等持续变化请分段取样。此工具无法从遮挡画面推断真实姿态。</footer>
+<script id="core">
+"use strict";
+const HandVMD = (() => {
+// Manual open-hand preset. This operates on the local motion of one digit,
+// using its PMX rest axis (standard MMD Z for standalone VMD). Limits are
+// editing heuristics for open gestures, not a classifier or anatomy model.
+function openPalm(qs,right,normal=[0,0,1]) {
+  const rad=Math.PI/180,axis=normal.map(x=>right?x:-x);
+  const rows=qs.map(q=>{
+    const n=Math.hypot(...q.slice(0,3));
+    const k=n<1e-9?0:(q[3]<0?-1:1)*2*Math.atan2(n,Math.abs(q[3]))/(n*rad);
+    return q.slice(0,3).map(v=>v*k);
+  });
+  const bend=rows.map(v=>v.reduce((s,x,i)=>s+x*axis[i],0));
+  // Back off for clearly curled digits that may be intentional in a mixed pose.
+  const folded=bend.reduce((s,v)=>s+Math.max(0,v),0);
+  const t=Math.max(0,Math.min(1,(folded-60)/50)),mix=1-t*t*(3-2*t);
+  if(mix<1e-6)return qs;
+  // Smooth knee: preserve small movement and gradually cap large components.
+  function limit(x,cap){
+    const pivot=.40*cap;
+    return x<=pivot?x:pivot+(cap-pivot)*Math.tanh((x-pivot)/(cap-pivot));
+  }
+  let changed=false;
+  const out=rows.map((v,j)=>{
+    const residual=v.map((x,i)=>x-bend[j]*axis[i]),d=Math.hypot(...residual);
+    const ratio=d<1e-9?1:limit(d,[7,2.2,1.6][j])/d;
+    const flex=limit(Math.max(0,bend[j]),[15,13,8][j]);
+    const target=v.map((x,i)=>x+mix*(axis[i]*flex+residual[i]*ratio-x));
+    if(!target.some((x,i)=>Math.abs(v[i]-x)>1e-6))return qs[j];
+    changed=true;
+    const n=Math.hypot(...target),half=n*rad/2,k=n<1e-9?0:Math.sin(half)/n;
+    const q=[...target.map(x=>x*k),Math.cos(half)];
+    return qs[j][3]<0?q.map(x=>-x):q;
+  });
+  return changed?out:qs;
+}
+
+// Direction-aware manual fist correction, one chain at a time. The user
+// chooses a fist interval. The values form a soft editing preset, not
+// anatomical measurements. Coordinates are XYZW; PMX's ±Z is shared by VMD.
+function closeGrip(qs,right,normal=[0,0,1]) {
+  const side=right?1:-1,rad=Math.PI/180,axis=normal.map(t=>t*side);
+  const clamp=(x,lo,hi)=>Math.min(hi,Math.max(lo,x));
+  const ease=x=>{const t=clamp(x,0,1);return t*t*(3-2*t);};
+  const vector=q=>{
+    const l=Math.hypot(q[0],q[1],q[2]);
+    const factor=l<1e-8?0:(q[3]<0?-1:1)*2*Math.atan2(l,Math.abs(q[3]))/(l*rad);
+    return q.slice(0,3).map(x=>x*factor);
+  };
+  const v=qs.map(vector),z=v.map(r=>r.reduce((s,p,i)=>s+p*axis[i],0));
+  // Leave neutral fingers alone, even when all four fingers were selected.
+  const sum=v.reduce((s,r)=>s+Math.hypot(...r),0),mix=ease((sum-38)/82);
+  if(mix<=.000001)return qs;
+  // Keep movement within the chosen pose. A reversed component cannot flip
+  // the direction of the target and a twisted tip cannot set the hinge.
+  const safe=(u,k)=>u<0 ? Math.min(-u,k) : u;
+  const a=safe(z[0],60), b=safe(z[1],74), c=safe(z[2],39);
+  const base=54+9*Math.tanh((a-56)/21);
+  const mid=67+9*Math.tanh((b-66)/21);
+  const tip=34+7*Math.tanh((.45*c+.55*.58*mid-37)/15);
+  const targets=[base,mid,Math.min(173-base-mid,tip)];
+  return v.map((r,k)=>{
+    const off=r.map((x,i)=>x-z[k]*axis[i]);
+    const damp=Math.min([.16,.085,.045][k],[5,3,1.8][k]/Math.max(.01,Math.hypot(...off)));
+    const t=r.map((x,i)=>x+mix*(targets[k]*axis[i]+damp*off[i]-x));
+    const len=Math.hypot(...t),half=len*rad/2,scale=len>1e-8?Math.sin(half)/len:0;
+    const q=[...t.map(x=>x*scale),Math.cos(half)];
+    return qs[k][3]<0?q.map(x=>-x):q;
+  });
+}
+
+ const limit=256*1024*1024, memory=64*1024*1024;
+ const fingers={"拇指":"親指","食指":"人指","中指":"中指","无名指":"薬指","小指":"小指"};
+ function names(side,finger,wrist) {
+   if(!["左","右","双"].includes(side)||!(finger==="手腕"||finger==="整手"||Object.hasOwn(fingers,finger)))throw Error("请选择侧别和手指。");
+   const a=[];
+   for(const s of side==="双"?["左","右"]:[side]){
+     if(finger==="手腕"){a.push(s+"手首");continue;}
+     for(const [key,bone] of Object.entries(fingers)){
+       if(finger!=="整手"&&key!==finger)continue;
+       for(const n of key==="拇指"?"012":"123")a.push(s+bone+n);
+     }
+     if(wrist)a.push(s+"手首");
+   }
+   return a;
+ }
+ const all=names("双","整手",true);
+ function read(data){
+   if(data.byteLength>limit||data.byteLength<54)throw Error("文件过大或截断，限 256 MiB。");
+   const bytes=new Uint8Array(data), v=new DataView(bytes.buffer);
+   const decoder=new TextDecoder("shift-jis");
+   function text(at,n){
+     const field=bytes.subarray(at,at+n), z=field.indexOf(0);
+     return decoder.decode(z<0?field:field.subarray(0,z)).trim().normalize("NFKC");
+   }
+   if(text(0,30)!=="Vocaloid Motion Data 0002")throw Error("请使用 FlowHMR 导出的 VMD 0002 文件。");
+   const count=v.getUint32(50,true);
+   if(!count||count>2000000||54+count*111>bytes.length)throw Error("骨骼关键帧为空、超出 200 万键或文件截断。");
+   const tracks=new Map(),cache=new Map();
+   let first=Infinity,last=0;
+   for(let i=0,at=54;i<count;i++,at+=111){
+     const frame=v.getUint32(at+15,true);
+     first=Math.min(first,frame);last=Math.max(last,frame);
+     const key=String.fromCharCode(...bytes.subarray(at,at+15));
+     if(!cache.has(key)){
+       if(cache.size>=4096)throw Error("文件中的骨名种类过多。");
+       cache.set(key,text(at,15).replace(/人差し?指/,"人指"));
+     }
+     const name=cache.get(key);
+     if(!all.includes(name))continue;
+     if(!tracks.has(name))tracks.set(name,{index:new Map(),min:Infinity,max:0,duplicate:false});
+     const tr=tracks.get(name);
+     if(tr.index.size>=200000)throw Error("单个指骨超过 20 万键，请截短动作。");
+     tr.duplicate ||= tr.index.has(frame);
+     tr.min=Math.min(frame,tr.min);tr.max=Math.max(frame,tr.max);
+     tr.index.set(frame,at+31);
+   }
+   if(!tracks.size)throw Error("没有找到标准日文手指或手腕轨道，请确认 PMX 骨名和导出设置。");
+   return {v,bytes,tracks,first,last,count,history:[],cost:0};
+ }
+ // VMD stores the interpolation to a key in the destination record.
+ // Do not split curved Beziers or reuse their controls for a shorter interval.
+ function requireLinear(state,p,k){
+   for(let j=0;j<4;j++){
+     const i=p+16+j,b=state.bytes;
+     if(b[i]!==b[i+4]||b[i+8]!==b[i+12]||b[i]>127||b[i+8]>127)
+       throw Error(k+" 需要在非线性曲线上补键。请关闭「优化关键帧」后重新导出逐帧 VMD，或改选已有连续键的区间。");
+   }
+ }
+ function lowerBound(a,f){
+   let lo=0,hi=a.length;
+   while(lo<hi){const i=(lo+hi)>>>1;if(a[i]<f)lo=i+1;else hi=i;}
+   return lo;
+ }
+ function bracket(state,k,t,f){
+   if(t.index.has(f))return {p:t.index.get(f)};
+   const a=t.order,i=lowerBound(a,f);
+   const p=t.index.get(a[i-1]),q=t.index.get(a[i]);
+   requireLinear(state,q,k);
+   return {p,q,w:(f-a[i-1])/(a[i]-a[i-1])};
+ }
+ function plan(state,opt){
+   const {start,end,fade,side,finger,wrist}=opt;
+   const sample=opt.wristOffset?start:opt.sample;
+   if(opt.wristOffset&&(finger!=="手腕"||![0,1,2].includes(opt.axis)||!Number.isFinite(opt.degrees)||Math.abs(opt.degrees)>90||!opt.degrees))
+     throw Error("手腕局部旋转请选择 X、Y 或 Z 轴，角度为 −90 至 90 度且不能为 0。");
+   if(finger==="手腕"&&(opt.grip||opt.palm||wrist))throw Error("手腕单独修补不能同时修改手指。");
+   if(opt.grip&&(!["整手","食指","中指","无名指","小指"].includes(finger)||wrist||!(opt.strength>0&&opt.strength<=1)))throw Error("指节纠偏适用于除拇指外的长指，强度 1 至 100%。");
+   if(![start,end,sample,fade].every(n=>Number.isSafeInteger(n)&&n>=0)||fade>120)throw Error("请输入非负整数帧号，渐变范围为 0–120。");
+   if(start>end||Math.min(start,sample)<state.first||Math.max(end,sample)>state.last)throw Error("请核对样本帧和修补区间，均须位于文件帧范围内，起帧不能晚于止帧。");
+   const selected=[],missing=[],gaps=[];
+   let added=0;
+   for(const k of names(side,finger,wrist)){
+     if(opt.grip&&k.includes('親指'))continue;
+     const t=state.tracks.get(k);
+     if(!t){missing.push(k);continue;}
+     if(t.duplicate)throw Error(k+" 含同帧重键，请先清理重复关键帧。");
+     const lo=Math.max(state.first,start-1),hi=Math.min(state.last,end+1);
+     if(t.index.size<2||t.min>Math.min(lo,sample)||t.max<Math.max(hi,sample))
+       throw Error(k+" 未覆盖样本帧或修补区间及两侧边界，请重新选帧。");
+     const a=t.order??=Array.from(t.index.keys()).sort((x,y)=>x-y);
+     selected.push([k,bracket(state,k,t,sample)]);
+     if(t.index.size===t.max-t.min+1)continue;
+     let extra=0;
+     for(let i=lowerBound(a,lo+1);i<a.length&&a[i-1]<hi;i++){
+       const start=Math.max(lo,a[i-1]+1),end=Math.min(hi,a[i]-1);
+       if(start>end)continue;
+       const p=t.index.get(a[i-1]),q=t.index.get(a[i]);
+       requireLinear(state,q,k);
+       gaps.push({start,end,p,q,left:a[i-1],right:a[i]});
+       extra+=end-start+1;
+     }
+     if(extra+t.index.size>200000)throw Error("补键后单轨超过 20 万键，请截短动作。");
+     added+=extra;
+   }
+   if(opt.grip&&missing.length)throw Error("需完整的三节指骨。请核对左右手及映射。");
+   if(finger==="手腕"&&missing.length)throw Error("未找到 "+missing.join("、")+" 轨道，请核对侧别和 PMX 骨名。");
+   if(finger!=="手腕"&&!selected.some(([k])=>!k.endsWith("手首")))throw Error("未找到可修补的指骨。缺少 "+missing.join("、"));
+   const total=selected.length*(end-start+1),cost=total*20+added*4;
+   if(total>300000||state.cost+cost>memory||state.history.length>=200)throw Error("本次编辑过长或撤销记录已满，请缩短区间或另存副本后重新载入。");
+   if(state.count+added>2000000||state.bytes.length+111*added>limit)
+     throw Error("补键后文件超出大小或键数限制，请截短动作。");
+   return {selected,missing,total,blend:Math.min(fade,Math.floor((end-start)/2)),gaps,added,cost};
+ }
+ function unit(q){
+   const n=Math.hypot(...q);
+   if(!Number.isFinite(n)||n<1e-8)throw Error("所选轨道含无效四元数，本次未写入。");
+   return q.map(x=>x/n);
+ }
+ const getQ=(v,p)=>unit([0,4,8,12].map(i=>v.getFloat32(p+i,true)));
+ function slerp(a,b,w){
+   let d=a.reduce((s,x,i)=>s+x*b[i],0);
+   if(d<0){b=b.map(x=>-x);d=-d;}
+   if(d>.9999999999)return unit(a.map((x,i)=>x*(1-w)+b[i]*w));
+   const angle=Math.acos(Math.min(1,d));
+   return unit(a.map((x,i)=>x*Math.sin((1-w)*angle)+b[i]*Math.sin(w*angle)));
+ }
+ // Insert right before each original destination key, leaving every
+ // existing record (including its name and curve layout) and the tail intact.
+ function expand(state,gaps,inserted){
+   if(!inserted.length)return state;
+   const bytes=new Uint8Array(state.bytes.length+inserted.length*111),v=new DataView(bytes.buffer);
+   let src=0,out=0,n=0;
+   for(const {start,end,p,q,left,right} of gaps.sort((a,b)=>a.q-b.q)){
+     bytes.set(state.bytes.subarray(src,q-31),out);out+=q-31-src;src=q-31;
+     const x=getQ(state.v,p),y=getQ(state.v,q);
+     for(let f=start;f<=end;f++){
+       const t=(f-left)/(right-left);
+       inserted[n++]=out;
+       bytes.set(state.bytes.subarray(src,src+111),out);
+       v.setUint32(out+15,f,true);
+       for(let i=-12;i<0;i+=4){
+         const pos=state.v.getFloat32(p+i,true)*(1-t)+state.v.getFloat32(q+i,true)*t;
+         if(!Number.isFinite(pos))throw Error("所选轨道含无效位移，本次未写入。");
+         v.setFloat32(out+31+i,pos,true);
+       }
+       slerp(x,y,t).forEach((c,i)=>v.setFloat32(out+31+i*4,c,true));
+       out+=111;
+     }
+   }
+   bytes.set(state.bytes.subarray(src),out);v.setUint32(50,state.count+n,true);
+   return read(bytes.buffer);
+ }
+ function adopt(state,next){
+   if(state!==next)Object.assign(state,next,{history:state.history,cost:state.cost});
+ }
+ // VMD stores XYZW. Postmultiply in the wrist's own frame, preserving
+ // motion of its parent and all finger-local rotations.
+ function wristTurn([x,y,z,w],axis,degrees){
+   const h=degrees*Math.PI/360,c=Math.cos(h),u=[0,0,0];u[axis]=Math.sin(h);
+   const [a,b,d]=u;
+   return unit([x*c+w*a+y*d-z*b,y*c+w*b+z*a-x*d,z*c+w*d+x*b-y*a,w*c-x*a-y*b-z*d]);
+ }
+ function apply(state,opt,allowMissing=false){
+   const {selected,missing,total,blend,gaps,added,cost}=plan(state,opt);
+   if(missing.length&&!allowMissing)throw Error("缺少指骨，请先确认。");
+   const inserted=new Uint32Array(added),target=expand(state,gaps,inserted);
+   const offsets=new Uint32Array(total),before=new Uint8Array(total*16),after=new Float32Array(total*4);
+   let i=0;
+   if(opt.grip){
+     let touched=false;
+     for(let group=0;group<selected.length;group+=3){
+       const side=selected[group][0][0],ts=selected.slice(group,group+3).map(([name])=>target.tracks.get(name).index);
+       for(let f=opt.start;f<=opt.end;f++){
+         const ps=ts.map(track=>track.get(f)),qs=ps.map(p=>getQ(target.v,p));
+         const result=(opt.palm?openPalm:closeGrip)(qs,side==="右");
+         const t=Math.min(1,(f-opt.start+1)/(blend+1),(opt.end-f+1)/(blend+1));
+         for(let k=0;k<3;k++){
+           const p=ps[k],w=t*t*(3-2*t)*opt.strength;
+           const v=result[k]===qs[k]?[0,4,8,12].map(j=>target.v.getFloat32(p+j,true)):slerp(qs[k],result[k],w);
+           if(result!==qs)touched=true;
+           offsets[i]=p;before.set(target.bytes.subarray(p,p+16),16*i);after.set(v,4*i++);
+         }
+       }
+     }
+     if(!touched)throw Error("选中区间没有匹配的指节偏折，未改动。请核对侧别、帧号和骨骼方向。");
+   }else for(const [k,ref] of selected){
+     const track=target.tracks.get(k).index;
+     const a=getQ(state.v,ref.p),q=ref.q?slerp(a,getQ(state.v,ref.q),ref.w):a;
+     for(let f=opt.start;f<=opt.end;f++){
+       const p=track.get(f);
+       const t=Math.min(1,(f-opt.start+1)/(blend+1),(opt.end-f+1)/(blend+1));
+       const original=getQ(target.v,p),w=t*t*(3-2*t);
+       const value=opt.wristOffset?wristTurn(original,opt.axis,opt.degrees*w):slerp(original,q,w);
+       offsets[i]=p;before.set(target.bytes.subarray(p,p+16),16*i);after.set(value,4*i++);
+     }
+   }
+   for(let j=0;j<total;j++)for(let c=0;c<4;c++)target.v.setFloat32(offsets[j]+4*c,after[j*4+c],true);
+   const label=opt.side+"手 · "+(opt.grip&&opt.finger==="整手"?"四指":opt.finger)+(opt.wrist?" + 手腕":"")+(opt.grip?(opt.palm?"　张手纠偏 ":"　握拳纠偏 ")+Math.round(opt.strength*100)+"%　":opt.wristOffset?"　局部 "+"XYZ"[opt.axis]+" "+opt.degrees+"° → ":"　样本 "+opt.sample+" → ")+opt.start+"–"+opt.end+" 帧　渐变 "+blend+" 帧"+(added?" · 补入 "+added+" 键":"")+(missing.length?"（已跳过缺骨）":"");
+   adopt(state,target);
+   state.history.push({offsets,before,inserted,cost,label});state.cost+=cost;
+ }
+ function undo(state){
+   const item=state.history.at(-1);
+   if(!item)return;
+   const {inserted,offsets,before,cost}=item;
+   const bytes=inserted.length?new Uint8Array(state.bytes.length-111*inserted.length):state.bytes;
+   offsets.forEach((p,i)=>state.bytes.set(before.subarray(i*16,i*16+16),p));
+   if(inserted.length){
+     let src=0,out=0;
+     for(const p of inserted){
+       bytes.set(state.bytes.subarray(src,p),out);out+=p-src;src=p+111;
+     }
+     bytes.set(state.bytes.subarray(src),out);
+     new DataView(bytes.buffer).setUint32(50,state.count-inserted.length,true);
+     adopt(state,read(bytes.buffer));
+   }
+   state.history.pop();state.cost-=cost;
+ }
+ return {read,plan,apply,undo,limit,getQ,names,slerp};
+})();
+</script>
+<script id="ui">
+"use strict";
+const $=id=>document.getElementById(id),num=id=>$(id).valueAsNumber;
+const video=$("video");
+let state=null,filename="",mediaURL="",loaded=false,loading=false;
+$("empty").textContent="参考视频区\n可直接填写帧号，无需视频。\n这里不渲染骨架或修复效果。";
+function note(id,text,bad=false){$(id).textContent=text;$(id).classList.toggle("error",bad);}
+function options(){
+ const palm=$("method").value==="palm",grip=palm||$("method").value==="grip";
+ const wristOffset=$("method").value==="wristOffset",wristOnly=wristOffset||$("method").value==="wristCopy";
+ return {grip,palm,wristOffset,axis:Number($("wristAxis").value),degrees:num("wristDegrees"),strength:num("strength")/100,sample:num(grip?"start":"sample"),start:num("start"),end:num("end"),fade:num("fade"),side:$("side").value,finger:wristOnly?"手腕":$("finger").value,wrist:!wristOnly&&$("wrist").checked};}
+function update(){
+ $("apply").disabled=true;
+ $("undo").disabled=$("save").disabled=loading||!state?.history.length;
+ if(!state||loading)return;
+ try{
+   const {selected,missing,blend,added}=HandVMD.plan(state,options());
+   note("check","可修补 "+selected.length+" 条轨道 · 每端渐变 "+blend+" 帧"+(added?" · 自动补入 "+added+" 键":"")+(missing.length?"\n缺少 "+missing.join("、")+"，确认后只处理已匹配骨骼。":""),!!missing.length);
+   $("apply").disabled=false;
+ }catch(e){note("check",e.message,true);}
+}
+function refresh(){
+ $("count").textContent=state.history.length;
+ $("log").replaceChildren(...state.history.map(item=>{const li=document.createElement("li");li.textContent=item.label;return li;}));
+ $("log").scrollTop=$("log").scrollHeight;update();
+}
+function seek(frame,fromVideo=false){
+ const lo=+$("seek").min,hi=+$("seek").max;
+ if(!Number.isFinite(frame))return;
+ const f=Math.max(lo,Math.min(hi,Math.round(frame)));
+ $("frame").value=$("seek").value=f;
+ const sec=num("seconds")+(f-num("origin"))/30;
+ if(!Number.isFinite(sec)||num("origin")<0||num("seconds")<0||!Number.isInteger(num("origin")))return note("timing","请核对对齐帧和秒数。",true);
+ if(fromVideo&&(frame<lo||frame>hi))return note("timing","视频时间超出 VMD 范围，当前帧已停在边界。",true);
+ if(loaded&&(sec<0||sec>=video.duration))return note("timing","对应时间超出视频范围，请校准视频起点。",true);
+ note("timing","对应参考视频 "+sec.toFixed(3)+" 秒");
+ if(loaded&&!fromVideo){video.pause();video.currentTime=sec;}
+}
+async function openMotion(file){
+ if(!file||loading)return;
+ if(state?.history.length&&!confirm("载入新文件会清空当前修补记录。已另存副本并继续吗？"))return;
+ loading=true;update();$("vbtn").disabled=true;
+ try{
+   if(file.size>HandVMD.limit)throw Error("文件超过 256 MiB。");
+   const next=HandVMD.read(await file.arrayBuffer());
+   state=next;filename=file.name.replace(/\.vmd$/i,"");
+   note("status",file.name+"\n帧 "+next.first+"–"+next.last+"　匹配手部轨道 "+next.tracks.size+"/32");
+   $("seek").min=next.first;$("seek").max=next.last;
+   $("sample").value=next.first;$("start").value=Math.min(next.first+1,next.last);$("end").value=Math.min(next.first+5,next.last);
+   seek(next.first);note("msg","");refresh();
+ }catch(e){note("msg","载入失败。"+e.message+(state?" 仍在编辑上一个文件。":""),true);}
+ finally{loading=false;$("vbtn").disabled=false;update();}
+}
+function openVideo(file){
+ if(!file)return;
+ loaded=false;video.pause();if(mediaURL)URL.revokeObjectURL(mediaURL);
+ mediaURL=URL.createObjectURL(file);video.src=mediaURL;note("vname",file.name);
+}
+video.onloadedmetadata=()=>{
+ loaded=true;video.hidden=false;$("empty").hidden=true;
+ if(!state)$("seek").max=Math.max(1,Math.floor(video.duration*30));
+ seek(num("frame"));
+};
+video.onerror=()=>{
+ loaded=false;video.hidden=true;$("empty").hidden=false;
+ note("empty","视频无法解码。可换用浏览器支持的 MP4，也可以直接输入帧号。");
+};
+video.ontimeupdate=()=>{if(loaded)seek(Math.round((video.currentTime-num("seconds"))*30+num("origin")),true);};
+$("vbtn").onclick=()=>$("vfile").click();$("mbtn").onclick=()=>$("media").click();
+$("vfile").onchange=e=>{openMotion(e.target.files[0]);e.target.value="";};
+$("media").onchange=e=>{openVideo(e.target.files[0]);e.target.value="";};
+document.ondragover=e=>e.preventDefault();
+document.ondrop=e=>{
+ e.preventDefault();const files=Array.from(e.dataTransfer.files);
+ openMotion(files.find(f=>/\.vmd$/i.test(f.name)));
+ openVideo(files.find(f=>f.type.startsWith("video/")));
+};
+$("frame").onchange=()=>seek(num("frame"));$("seek").oninput=()=>seek(num("seek"));
+$("back").onclick=()=>seek(num("frame")-1);$("next").onclick=()=>seek(num("frame")+1);
+$("origin").onchange=$("seconds").onchange=()=>seek(num("frame"));
+$("method").onchange=()=>{
+ const palm=$("method").value==="palm",enabled=palm||$("method").value==="grip";
+ $("palmTip").hidden=!palm; $("gripTip").hidden=palm||!enabled; $("gripPower").hidden=!enabled;
+ const offset=$("method").value==="wristOffset",only=offset||$("method").value==="wristCopy";
+ $("wristControls").hidden=!offset;
+ $("wristRow").hidden=only;
+ $("wristTip").hidden=!only;
+ $("finger").disabled=only;
+ $("copyTip").hidden=enabled||only;
+ $("sample").disabled=enabled||offset;
+ $("wrist").disabled=enabled||only;
+ $("finger").querySelectorAll("option").forEach(o=>o.disabled=enabled&&o.value==="拇指");
+ for(const btn of document.querySelectorAll('[data-pin="sample"]'))btn.disabled=enabled||offset;
+ if(enabled){$("wrist").checked=false;if($("finger").value==="拇指")$("finger").value="小指";$("fade").value=8}
+ update();
+};
+for(const id of ["sample","start","end","fade","side","finger","wrist","strength","wristAxis","wristDegrees"])$(id).oninput=update;
+for(const btn of document.querySelectorAll("[data-pin]"))btn.onclick=()=>{video.pause();$(btn.dataset.pin).value=$("frame").value;update();};
+$("apply").onclick=()=>{
+ try{
+   const opt=options(),plan=HandVMD.plan(state,opt);
+   if(plan.missing.length&&!confirm("缺少以下骨骼。\n"+plan.missing.join("、")+"\n只修补已匹配的 "+plan.selected.length+" 条轨道吗？"))return;
+   HandVMD.apply(state,opt,true);refresh();note("msg","已在内存中应用。继续修下一段或另存副本。");
+ }catch(e){note("msg",e.message,true);}
+};
+$("undo").onclick=()=>{HandVMD.undo(state);refresh();note("msg","已撤销上一步。");};
+$("save").onclick=()=>{
+ const a=document.createElement("a"),url=URL.createObjectURL(new Blob([state.bytes],{type:"application/octet-stream"}));
+ a.href=url;a.download=filename+"_手势修补_"+Date.now()+".vmd";document.body.append(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),60000);note("msg","已请求下载，请在浏览器下载列表中确认。");
+};
+</script></html>
