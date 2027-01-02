@@ -155,8 +155,8 @@ def choose_anchor_frame(seeds):
     """Pick a separated prompt frame before the first sustained overlap.
 
     Returns ``(anchor, ordered_seeds, prompts)`` where prompts are xyxy boxes in
-    the same order as ``ordered_seeds`` (left to right).  No post-occlusion or
-    reappearance frame is ever used as a prompt.
+    the same order as ordered_seeds. For a pair already overlapping at the
+    start, search continuous observations for a clearer prompt.
     """
     if not seeds:
         raise CrossingInputsError("没有可用于初始化的稳定人物轨迹")
@@ -180,6 +180,14 @@ def choose_anchor_frame(seeds):
                 break
         candidates = [frame for frame in common
                       if event is None or max(common[0], event - _ANCHOR_WINDOW) <= frame <= event]
+        if count == 2 and event is not None and event <= common[0] + 3:
+            # When the video starts in contact there is no pre-contact frame.
+            # Use a better common frame within the first 90 frames for both directions.
+            candidates = [common[0]]
+            for frame in common[1:]:
+                if frame - common[0] > 90 or frame - candidates[-1] > 3:
+                    break
+                candidates.append(frame)
         if not candidates:
             raise CrossingInputsError("没有找到人物彼此分离的初始化帧")
         anchor = max(candidates, key=lambda frame: min(
@@ -365,6 +373,7 @@ def prepare_crossing_inputs(processor, video_path, target_dir, *, device=None, m
         matched_ids = np.full((count, total), -1, np.int64)
         reliable = np.zeros((count, total), dtype=bool)
         foreign = np.zeros((count, total), np.float32)
+        distinct_scale = np.zeros_like(reliable)
         for frame in range(total):
             if cancel_check is not None and frame % 50 == 0:
                 cancel_check()
@@ -392,9 +401,24 @@ def prepare_crossing_inputs(processor, video_path, target_dir, *, device=None, m
                 foreign[index, frame] = alien / max(own + alien, 1)
                 reliable[index, frame] = score >= _RELIABLE_SCORE and foreign[index, frame] < _MAX_FOREIGN_FRACTION
 
+                if count == 2 and not reliable[index, frame] and score >= .54:
+                    # A neighbour inside the rectangular crop need not be part of
+                    # this mask. A unique match, separate silhouettes and a full
+                    # vertical span can establish scale, never a second identity.
+                    from .nearby_people33 import separate_scale
+                    distinct_scale[index, frame] = separate_scale(
+                        box, boxes[index, frame], masks[index], masks[1-index],
+                        areas[index, frame], areas[1 - index, frame], own, foreign[index, frame])
+
         people = []
         for index, seed in enumerate(seeds):
-            policy = build_body_boxes(boxes[index], reliable[index], matched[index])
+            initial = reliable[index].copy()
+            if count == 2 and not initial[0] and distinct_scale[index].any():
+                from .nearby_people33 import first_scale
+                first_clear = first_scale(distinct_scale[index], initial)
+                if first_clear is not None:
+                    initial[first_clear] = True
+            policy = build_body_boxes(boxes[index], initial, matched[index])
             body_boxes = policy.body_boxes
             ready = np.flatnonzero(policy.ready)
             if not len(ready):
@@ -410,7 +434,8 @@ def prepare_crossing_inputs(processor, video_path, target_dir, *, device=None, m
                 work / f"object_{index + 1}_boxes.npz", frames=np.arange(first, total),
                 body_boxes=body_boxes[first:], mask_boxes=boxes[index, first:],
                 states=policy.states[first:], reference_boxes=policy.reference_boxes[first:],
-                reliable_visible=reliable[index, first:], matched_raw_boxes=matched[index, first:],
+                reliable_visible=reliable[index, first:], scale_seed=initial[first:] & ~reliable[index, first:],
+                matched_raw_boxes=matched[index, first:],
                 matched_raw_ids=matched_ids[index, first:], mask_area=areas[index, first:],
                 foreign_fraction=foreign[index, first:])
             (work / f"object_{index + 1}_reference_frames.json").write_text(
@@ -431,7 +456,7 @@ def prepare_crossing_inputs(processor, video_path, target_dir, *, device=None, m
             sort_keys=True).encode()).hexdigest()
         policy = dict(version=BODY_POLICY_VERSION, reliability_iou=_RELIABLE_SCORE,
                       max_foreign_fraction=_MAX_FOREIGN_FRACTION,
-                      arm_span_ratio=ARM_SPAN_RATIO)
+                      arm_span_ratio=ARM_SPAN_RATIO, nearby_scale=1)
         for person in people:
             person["boxes_sha256"] = file_sha256(work / person["boxes_file"])
         provenance = dict(
