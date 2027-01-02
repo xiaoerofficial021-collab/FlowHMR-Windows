@@ -404,6 +404,7 @@ DEFAULT_PARAMS = {
     "smoothing_frames": 0.12, "hamer": False, "hamer_stride": 1,  # 0.04 on the 0–1 slider
     "hand_smooth_strength": 15.0, "hand_smooth_preset": "auto",
     "torso_opt": False, "crossing_opt": False,
+    "eye_tracking": False, "eyelid_tracking": False, "expression_tracking": False,
 }
 
 
@@ -534,6 +535,9 @@ def parse_params(src, base=None):
         "static_camera": _to_bool(src.get("static_camera"), base["static_camera"] and vggt_interval == 0),
         "torso_opt": _to_bool(src.get("torso_opt"), base["torso_opt"]),
         "crossing_opt": _to_bool(src.get("crossing_opt"), base["crossing_opt"]),
+        "eye_tracking": _to_bool(src.get("eye_tracking"), base.get("eye_tracking", False)),
+        "eyelid_tracking": _to_bool(src.get("eyelid_tracking"), base.get("eyelid_tracking", False)),
+        "expression_tracking": _to_bool(src.get("expression_tracking"), base.get("expression_tracking", False)),
     }
 
 
@@ -760,7 +764,11 @@ def worker_loop():
         job_id = JOB_QUEUE.get()
         if isinstance(job_id, tuple):
             try:
-                if job_id[0] == 'camera':
+                if job_id[0] == 'face30':
+                    FACE30.run(job_id[1])
+                elif job_id[0] == 'eye29':
+                    EYES29.run(job_id[1])
+                elif job_id[0] == 'camera':
                     CAMERA_TASKS.run(job_id[1])
                 else:
                     _assemble_scene(job_id[1], automatic=False)
@@ -1468,6 +1476,9 @@ def run_job(job_id):
                    keyframes=keyframes, keyframes_error=keyframes_error,
                    has_keyframes=bool(keyframes))
         _persist_job_locked(job)
+        FACE30.after_motion_locked(job_id)
+
+    EYES29.after_motion(job_id)
 
 
 # --------------------------------------------------------------------------- person thumbnails
@@ -1985,7 +1996,7 @@ def api_character_resource(ticket):
 def jobs_active():
     with JOBS_LOCK:
         return any(job["status"] in ACTIVE_STATUSES or job.get("scene_state") in ACTIVE_STATUSES
-                   or job.get("camera_state") in ACTIVE_CAMERA_STATES
+                   or job.get("camera_state") in ACTIVE_CAMERA_STATES or EYES29.busy_locked(job["id"]) or FACE30.busy_locked(job["id"])
                    for job in JOBS.values())
 
 
@@ -2522,7 +2533,8 @@ def api_delete_jobs():
                     skipped.append({"id": job_id, "reason": "not found"})
                 continue
             members = _batch_members_locked(job_id) or [job]
-            if (any(j["status"] in ACTIVE_STATUSES or j.get('camera_state') in ACTIVE_CAMERA_STATES for j in members)
+            if (any(j["status"] in ACTIVE_STATUSES or j.get('camera_state') in ACTIVE_CAMERA_STATES
+                    or EYES29.busy_locked(j["id"]) or FACE30.busy_locked(j["id"]) for j in members)
                     or job.get("scene_state") in ACTIVE_STATUSES):
                 skipped.append({"id": job_id, "reason": "job is still active"})
                 continue
@@ -2544,6 +2556,8 @@ def api_delete_jobs():
             for member in members:
                 mid = member["id"]
                 visited.add(mid)
+                EYES29.forget_locked(mid)
+                FACE30.forget_locked(mid)
                 JOBS.pop(mid, None)
                 MEMBER_DIRS.pop(mid, None)
                 SELECTIONS.pop(mid, None)
@@ -2612,6 +2626,66 @@ def export_stem(job):
     name = os.path.splitext(job["filename"])[0]
     person = job.get("selected_person")
     return f"{name}_person{person + 1}" if person is not None else name
+
+
+from flowhmr.utils.face_service30 import FaceTasks
+
+FACE30 = FaceTasks(JOBS, JOBS_LOCK, JOB_QUEUE, job_dir, _batch_members_locked, _persist_job_locked)
+
+
+@app.route("/api/jobs/<job_id>/face-tracks30", methods=["GET", "POST"])
+def api_face_tracks30(job_id):
+    if not local_model_request() or request.headers.get("Sec-Fetch-Site") == "cross-site":
+        return api_error("face_local", "请在本机 FlowHMR 窗口使用面部捕捉", 403)
+    update = None
+    if request.method == "POST":
+        update = request.get_json(silent=True)
+        if (
+            not isinstance(update, dict)
+            or not update
+            or any(
+                k not in ("eyelid_tracking", "expression_tracking") or type(v) is not bool
+                for k, v in update.items()
+            )
+        ):
+            return api_error("face_param", "面部动作开关无效", 400)
+    try:
+        response = jsonify(FACE30.request(job_id, update))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except KeyError:
+        abort(404)
+    except ValueError as exc:
+        return api_error("face_job", str(exc), 409)
+    except OSError:
+        return api_error("face_save", "无法保存面部动作设置，请检查任务目录", 500)
+
+
+from flowhmr.utils.eye_service29 import EyeTasks
+
+EYES29 = EyeTasks(JOBS, JOBS_LOCK, JOB_QUEUE, job_dir, _batch_members_locked, _persist_job_locked)
+
+
+@app.route("/api/jobs/<job_id>/eye-track29", methods=["GET", "POST"])
+def api_eye_track29(job_id):
+    if not local_model_request() or request.headers.get("Sec-Fetch-Site") == "cross-site":
+        return api_error("eyes_local", "请在本机 FlowHMR 窗口使用眼球追踪", 403)
+    enabled = None
+    if request.method == "POST":
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or set(body) != {"enabled"} or type(body.get("enabled")) is not bool:
+            return api_error("eyes_param", "眼球追踪开关无效", 400)
+        enabled = body["enabled"]
+    try:
+        response = jsonify(EYES29.request(job_id, enabled))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except KeyError:
+        abort(404)
+    except ValueError as exc:
+        return api_error("eyes_job", str(exc), 409)
+    except OSError:
+        return api_error("eyes_save", "眼球追踪设置未能保存", 500)
 
 
 def file_stamp(path):

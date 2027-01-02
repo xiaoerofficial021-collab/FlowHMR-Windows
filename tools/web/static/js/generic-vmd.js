@@ -1,3 +1,4 @@
+import { activeEye29 } from './eye-track29.js';
 import { Bone, BufferAttribute, BufferGeometry, Euler, Group, Quaternion, Vector3 } from "three";
 import { createPmxRetarget } from "./pmx-retarget.js";
 import { PMX_BASELINE_VERSION, normalizePoseOffsets } from "./pose-offsets.js";
@@ -43,7 +44,8 @@ export function genericVmdRig(motion, offsets) {
   // The second standard torso bone spans the remaining two SMPL-H joints.
   const chest = add("上半身2", spine, point(6));
   const neck = add("首", chest, point(12));
-  add("頭", neck, point(15));
+  const head=add("頭", neck, point(15));
+  if(activeEye29(motion))add("両目",head,point(15).add(new Vector3(0,.08,0)),false);
   function paint(bone, at) {
     positions.push(...at.clone().divideScalar(UNIT).toArray());
     indices.push(bone, 0, 0, 0);
@@ -146,7 +148,7 @@ export function genericVmdRig(motion, offsets) {
     return {
       rest:{ ...rest, bones:outputBones },
       sourceToTarget:rig.sourceToTarget,
-      cameraRig:rig.cameraRig,
+      cameraRig:rig.cameraRig, eyeIndices29:rig.eyeIndices29,
       dispose() { geometry.dispose(); },
       vmd:{
         tracks:[...sourceTracks,...extraTracks.map(({name,source}) => ({
