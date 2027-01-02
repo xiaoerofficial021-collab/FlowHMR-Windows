@@ -1,3 +1,4 @@
+# Modified by FlowHMR Detail 2.2 for windows-v0.5.1. See LICENSE.
 """Run the official HaMeR backbone and pose head in a separate local process."""
 
 from concurrent.futures import ThreadPoolExecutor
@@ -127,7 +128,7 @@ def run(video, boxes_path, start, gpu, target, stride=1):
     import cv2
     import numpy as np
     import torch
-    from scipy.ndimage import gaussian_filter1d
+    from flowhmr.utils.fine_hands import fuse_views
     from scipy.spatial.transform import Rotation
 
     torch.set_num_threads(min(4, os.cpu_count() or 1))
@@ -136,6 +137,15 @@ def run(video, boxes_path, start, gpu, target, stride=1):
     if frames < 1 or boxes.shape != (frames, 2, 4) or start < 0 or not 1 <= stride <= 4:
         raise ValueError("Invalid HaMeR frame range or SAM hand boxes")
     rotations = np.tile(np.eye(3, dtype=np.float32), (frames, 2, 15, 1, 1))
+    view_scales = (1., .78, 1.20) if stride == 1 else (1.,)
+    quality = np.zeros((frames,2,15),dtype=np.float32)
+    finger_refs = None
+    guide_path = Path(target).with_name("verified-guidance.npz")
+    if len(view_scales)==3 and guide_path.is_file():
+        from flowhmr.utils.fine_hands import guided_views, guide_ends
+        with np.load(guide_path,allow_pickle=False) as g:
+            finger_refs = (g["angles"],g["confidence"])
+            tip_refs = (g["distal"],g["distal_confidence"]) if "distal" in g else None
     cap = cv2.VideoCapture(str(video))
     try:
         if not cap.isOpened():
@@ -163,8 +173,8 @@ def run(video, boxes_path, start, gpu, target, stride=1):
                     if not cap.grab():
                         raise ValueError(f"Cannot reach video frame {start + 1}")
 
-            def predict(items):
-                image = torch.from_numpy(np.stack([crop for _, _, crop in items])).to(device)
+            def predict(items, view):
+                image = torch.from_numpy(np.stack([crops[view] for _, _, crops in items])).to(device)
                 features = backbone(image[..., 32:-32])
                 params, _, _ = head(features)
                 return params["hand_pose"].float().cpu().numpy()
@@ -178,7 +188,15 @@ def run(video, boxes_path, start, gpu, target, stride=1):
                     batch = items[offset:offset + batch_size]
                     failed = False
                     try:
-                        hands = predict(batch)
+                        guesses = [predict(batch, view) for view in range(len(view_scales))]
+                        hands, scores = fuse_views(guesses)
+                        if finger_refs is not None:
+                            f,s=zip(*[(i,k) for i,k,_ in batch])
+                            angles,certainty=(x[f,s] for x in finger_refs)
+                            hands,scores=guided_views(guesses,hands,scores,angles,certainty)
+                            if tip_refs is not None:
+                                tips,trust=(x[f,s] for x in tip_refs)
+                                hands,scores=guide_ends(guesses,hands,scores,angles,certainty,tips,trust)
                     except torch.cuda.OutOfMemoryError:
                         if batch_size == 1:
                             raise
@@ -188,7 +206,11 @@ def run(video, boxes_path, start, gpu, target, stride=1):
                         torch.clear_autocast_cache()
                         torch.cuda.empty_cache()
                         continue
-                    for (frame, side, _), hand in zip(batch, hands):
+                    for (frame, side, _), hand, score in zip(batch, hands, scores):
+                        quality[frame, side] = score
+                        if not np.any(score):
+                            valid[frame, side] = False
+                            continue
                         if not np.isfinite(hand).all():
                             valid[frame, side] = False
                             continue
@@ -210,10 +232,13 @@ def run(video, boxes_path, start, gpu, target, stride=1):
                     for side in sides:
                         b = boxes[i, side]
                         center = (b[:2] + b[2:]) / 2
-                        crop = _crop_hand(img, center, size[i, side], cfg.MODEL.BBOX_SHAPE,
-                                          cfg.MODEL.IMAGE_SIZE, flip=side == 0)
-                        crop = crop[:, :, ::-1].transpose(2, 0, 1).astype(np.float32)
-                        pending.append((i, side, (crop - mean) / std))
+                        crops = []
+                        for factor in view_scales:
+                            crop = _crop_hand(img, center, size[i, side]*factor, cfg.MODEL.BBOX_SHAPE,
+                                              cfg.MODEL.IMAGE_SIZE, flip=side == 0)
+                            rgb = crop[:, :, ::-1].transpose(2, 0, 1).astype(np.float32)
+                            crops.append((rgb-mean)/std)
+                        pending.append((i, side, crops))
                     if len(pending) >= prepared_size or i == frames - 1:
                         yield i + 1, pending
                         pending = []
@@ -232,20 +257,9 @@ def run(video, boxes_path, start, gpu, target, stride=1):
     finally:
         cap.release()
 
-    if stride > 1:
-        _fill_sampled_rotations(rotations, valid, sampled)
-
-    # A missing crop keeps the FlowHMR pose and splits smoothing at that gap.
-    for side in range(2):
-        for a, b in _runs(valid[:, side]):
-            if b - a < 2:
-                continue
-            quats = Rotation.from_matrix(rotations[a:b, side].reshape(-1, 3, 3)).as_quat().reshape(b - a, 15, 4)
-            signs = np.where((quats[:-1] * quats[1:]).sum(axis=-1) < 0, -1, 1)
-            quats[1:] *= np.cumprod(signs, axis=0)[..., None]
-            smooth = gaussian_filter1d(quats, sigma=1., axis=0, mode="nearest", truncate=3.)
-            rotations[a:b, side] = Rotation.from_quat(smooth.reshape(-1, 4)).as_matrix().reshape(b - a, 15, 3, 3)
-    np.savez(target, rotations=rotations, valid=valid, sampled=sampled)
+    # Return measurements. No fixed-width Gaussian pass or extrapolation at gaps.
+    np.savez(target, rotations=rotations, valid=valid, sampled=sampled, quality=quality,
+             width=float(width), height=float(height))
     _progress(frames, "HaMeR 手指精修完成" if valid.any() else "HaMeR 未找到有效手部画面，已保留原动作")
 
 

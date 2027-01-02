@@ -1,3 +1,4 @@
+# Modified by FlowHMR Detail 2.5 for windows-v0.5.1. See LICENSE.
 """Run optional HaMeR finger refinement with FlowHMR's own environment and models."""
 
 from collections import deque
@@ -127,7 +128,8 @@ def _worker_failure(returncode, tail):
 
 
 def refine_fingers(video_path, hand_boxes_path, start_frame, output, *, device,
-                   stride=1, cancel_check=None, on_progress=None):
+                   stride=1, cancel_check=None, on_progress=None, detail_strength=15., detail_preset="auto", ranges=(), visible=None, evidence=None,
+                   body_model=None, rom_wrist=False, rom_flex=False, rom_side=False, rom_wide=True, gesture_guard=True):
     import numpy as np
     import torch
 
@@ -151,13 +153,44 @@ def refine_fingers(video_path, hand_boxes_path, start_frame, output, *, device,
     video = Path(video_path).resolve()
     worker = Path(__file__).with_name("runtime_hamer_worker.py")
     frames = output["rot6d"].shape[1]
-    if load_hand_boxes(hand_boxes_path, frames) is None:
+    boxes = load_hand_boxes(hand_boxes_path, frames)
+    if boxes is None:
         raise ValueError("HaMeR 手框与待精修的动作帧数不一致。")
 
     started = time.monotonic()
-    print(f"  [hamer] sample every {stride} frame(s), {frames} frames from {start_frame}; keep FlowHMR body/wrists/trajectory")
+    print(f"  [hamer] sample every {stride} frame(s), {frames} frames from {start_frame}; keep FlowHMR body/trajectory")
     with TemporaryDirectory(prefix="hamer-", dir=video.parent) as temp:
         target = Path(temp) / "fingers.npz"
+        swaps28 = np.zeros(frames,bool)
+        if gesture_guard and detail_preset != "off" and detail_strength > 0:
+            from flowhmr.utils.motion_detail28 import track_hands
+            boxes, swaps28 = track_hands(boxes,ranges,visible,evidence)
+            if swaps28.any():
+                hand_boxes_path = Path(temp) / "swap_boxes.npy"
+                np.save(hand_boxes_path, boxes, allow_pickle=False)
+        if detail_preset != "off":
+            from flowhmr.utils.fine_hands import correct_detours
+            boxes, corrected = correct_detours(boxes, ranges, visible)
+            if corrected:
+                hand_boxes_path = Path(temp) / "detail_boxes.npy"
+                np.save(hand_boxes_path, boxes, allow_pickle=False)
+                print(f"  [hand-detail] 重新裁剪左右手框疑似单帧对调 {corrected} 帧", flush=True)
+        guided = False
+        # Landmark guidance is an optional component. Multi-scale HaMeR works without it.
+        if (stride == 1 and detail_preset != "off" and np.isfinite(boxes).all(-1).any()
+                and Path(__file__).with_name("guide_runner.py").is_file()
+                and Path(__file__).with_name("detail_mp.zip").is_file()):
+            from flowhmr.utils.guide_runner import run_aux
+            staging = target.with_name("suggestions.npz")
+            guided = run_aux(video,hand_boxes_path,start_frame,frames,staging,on_progress,cancel_check)
+            if guided:
+                from flowhmr.utils.fine_hands import prepare_guidance
+                prepare_guidance(staging,target.with_name("verified-guidance.npz"),ranges,visible)
+                from flowhmr.multishot.preview_keypoints import save_hand_evidence
+                with np.load(staging, allow_pickle=False) as points_file:
+                    save_hand_evidence(video, start_frame, points_file.get("hand_xy"), evidence)
+            elif on_progress is not None:
+                on_progress(0,frames,"关键点复核不可用，继续 HaMeR 多尺度精修")
         command = [sys.executable, "-I", "-B", "-X", "utf8", "-u", str(worker), str(video),
                    str(Path(hand_boxes_path).resolve()), str(start_frame), str(gpu), str(target), str(stride)]
         if RUNTIME.active is not None:
@@ -190,7 +223,10 @@ def refine_fingers(video_path, hand_boxes_path, start_frame, output, *, device,
                     if event is None:
                         break
                     if on_progress is not None:
-                        on_progress(event["frame"], frames, event["message"])
+                        f = event["frame"]
+                        if guided:
+                            f = int(frames*.43 + .57*f) if f<frames else frames
+                        on_progress(f, frames, event["message"])
                 returncode = child.wait()
                 if returncode != 0:
                     detail = "\n".join(tail)[-4000:]
@@ -204,10 +240,52 @@ def refine_fingers(video_path, hand_boxes_path, start_frame, output, *, device,
 
         with np.load(target, allow_pickle=False) as payload:
             rotations, valid, sampled = payload["rotations"], payload["valid"], payload["sampled"]
+            quality, width, height = payload["quality"], float(payload["width"]), float(payload["height"])
         if sampled.shape != (frames, 2) or sampled.dtype != np.bool_:
             raise ValueError("HaMeR returned invalid sampling data")
+        from flowhmr.utils.fine_hands import in_context
+        base = output["rot6d"][0, :, 22:52].detach().float().cpu().numpy().reshape(frames,2,15,6)
+        measured = valid & sampled
+        rotations, valid, reliability = in_context(base,boxes,rotations,valid,sampled,quality,
+                                                     (width,height),detail_strength,detail_preset,
+                                                     ranges,visible,evidence)
+        print(f"  [hand-detail] 左右手实测帧 {measured.sum(0).tolist()}，"
+              f"手框低可信帧 {(reliability<.4).sum(0).tolist()}，"
+              f"整手保留原动作帧 {(~valid).sum(0).tolist()}", flush=True)
+        if cancel_check is not None:
+            cancel_check()
+        from flowhmr.utils.hand_stability import repair_fingers
+        guide = None
+        if guided and detail_strength > 0 and detail_preset != "off":
+            with np.load(target.with_name("verified-guidance.npz"), allow_pickle=False) as source:
+                guide = dict(source)
+        rotations, repair = repair_fingers(
+            base, rotations, valid, boxes, detail_strength, detail_preset, ranges, guide)
+        print(f"  [hand-repair] {repair}", flush=True)
+        sampled = measured
+        try:
+            np.savez_compressed(video.with_name("input_seed_motion28_context.npz"),first=int(start_frame),
+                boxes=boxes,valid=valid,measured=measured,reliability=reliability,swap=swaps28,
+                **{k:v for k,v in (guide or {}).items() if k in ("confidence","distal_confidence")})
+        except OSError as exc:
+            print(f"  [motion-2.8] 手势依据未写入 {exc}",flush=True)
         result = merge_fingers(output, rotations, valid)
-    report = {"frames": frames, "left": int(valid[:, 0].sum()), "right": int(valid[:, 1].sum()),
+        extras = {}
+        if rom_wrist or rom_flex or rom_side:
+            if cancel_check: cancel_check()
+            from flowhmr.utils.fine_hands import refine_detail
+            try:
+                result, extras = refine_detail(result, body_model, visible,
+                    rom_wrist, rom_flex, rom_side, rom_wide)
+                print(f"  [hand-rom] {extras['preset']} 左右腕调整帧数 {extras['wrist']}，"
+                      f"四指屈伸调整节次 {extras['flex']}，侧弯调整节次 {extras['side']}，"
+                      f"跳过骨骼 {extras['skipped']}，跳过无效旋转 {extras['invalid']}", flush=True)
+            except (TypeError, KeyError, ValueError, IndexError, AttributeError, ArithmeticError,
+                    RuntimeError, OSError, np.linalg.LinAlgError) as error:
+                extras = {'status': 'skipped', 'reason': str(error)[:180]}
+                print("  [hand-rom] 范围检查未完成，保留识别结果。"+str(error)[:180],flush=True)
+            if cancel_check: cancel_check()
+    report = {"transient_repair": repair, "detail25": extras, "frames": frames, "left": int(valid[:, 0].sum()), "right": int(valid[:, 1].sum()),
               "stride": stride, "sampled_left": int(sampled[:, 0].sum()), "sampled_right": int(sampled[:, 1].sum()),
               "seconds": round(time.monotonic() - started, 2)}
     print(f"  [hamer] sampled L={report['sampled_left']}, R={report['sampled_right']}; "
