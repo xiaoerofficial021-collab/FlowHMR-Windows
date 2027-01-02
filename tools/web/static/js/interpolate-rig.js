@@ -1,3 +1,4 @@
+// Modified by FlowHMR Detail 2.2 for windows-v0.5.1. See LICENSE.
 import { Quaternion, Vector3 } from "three";
 
 // Playback only: integer evaluation and all export samplers stay independent.
@@ -36,6 +37,7 @@ export function interpolateRig(rig, root, frames) {
   return {
     ...rig,
     get vmd() { return rig.vmd; },
+    resetDetailFrame() { lower = upper = -1; mixed = false; },
     setPoseOffsets(settings) {
       lower = upper = -1;
       mixed = false;

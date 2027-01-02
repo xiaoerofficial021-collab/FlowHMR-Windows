@@ -1,3 +1,4 @@
+// Modified by FlowHMR Detail 2.2 for windows-v0.5.1. See LICENSE.
 // Encode the PMX solver's authored (pre-append) pose, in the model's original bone names.
 import { TARGET_KEYFRAME_DEFAULTS, detectTargetSnapAnchors, reduceQuatPositionTrack, targetContactMask,
   targetGroupForJoint } from "./target-keyframes.js";
@@ -284,7 +285,8 @@ export async function encodePmxVmd({
 export async function sparsifyVmd(bytes, {
   params = TARGET_KEYFRAME_DEFAULTS, sourceToTarget = [], trackBones = [], boneParents = [],
   rootBoneIndex = -1, contacts = null, lowerFrames = null, unitScale = 1, signal,
-  explicitTrackFrames = null, anchors: placementKeys = [],
+  explicitTrackFrames = null, anchors: placementKeys = [], footControls = [], denseBones = [],
+  pairedContact31 = null,
 } = {}) {
   if (!(bytes instanceof Uint8Array) || bytes.length < HEADER_BYTES + 16 ||
       !VMD_SIGNATURE.every((value, index) => value === bytes[index])) {
@@ -312,6 +314,8 @@ export async function sparsifyVmd(bytes, {
     if (index >= 0) lowerBones.add(index);
   };
   [0, 1, 2, 4, 5, 7, 8, 10, 11].forEach((joint) => addLower(sourceToTarget[joint] ?? -1));
+  // IK handles need not be descendants of the hips.
+  for (const i of footControls) if (Number.isInteger(i) && i >= 0) addLower(i);
   const tracks = [...groups.values()].map((group, index) => {
     const source = group.records.slice().sort((a, b) => a.frame - b.frame);
     const frames = source.length;
@@ -329,11 +333,29 @@ export async function sparsifyVmd(bytes, {
     const bone = trackBones[index] ?? -1;
     const joint = sourceToTarget.indexOf(bone);
     const lower = lowerBones.has(bone);
-    return { source, frames, rotations, positions, lower,
+    return { source, frames, rotations, positions, lower, joint: bone >= 0 ? joint : -1,
       group: lower ? "lower" : targetGroupForJoint(joint) };
   });
   const anchors = [];
   const maxFrames = tracks.reduce((n, track) => Math.max(n, track.frames), 0);
+  // Paired tips share a contact constraint. Independently interpolating
+  // either arm can open the tips even inside a per-bone angle tolerance.
+  // These indices are local to this actor, not absolute VMD frame numbers.
+  const pairKeys31 = [];
+  if (!explicitTrackFrames && pairedContact31?.length === maxFrames) {
+    for (let f = 0; f < maxFrames; f++) {
+      if (pairedContact31[f] > 0 || pairedContact31[f-1] > 0 || pairedContact31[f+1] > 0) pairKeys31.push(f);
+    }
+  }
+  if (!explicitTrackFrames && params.preserve_snap && contacts?.length === maxFrames*4) {
+    // One planted foot can hide the other foot's strike in a global OR mask.
+    // Protect both sides of every heel or forefoot transition, including 0 and end.
+    for (let f=1;f<maxFrames;f++) for (let k=0;k<4;k++) {
+      if ((contacts[f*4+k]>.75)!==(contacts[(f-1)*4+k]>.75)) {
+        anchors.push(f-1,f); break;
+      }
+    }
+  }
   if (params.preserve_snap) {
     const mask = targetContactMask(contacts, maxFrames);
     for (let f = 1; f + 1 < maxFrames; f++) {
@@ -358,14 +380,24 @@ export async function sparsifyVmd(bytes, {
   if (!explicitTrackFrames && params.preserve_snap) {
     for (const track of tracks) if (track.lower) sharedLower.push(...detectTargetSnapAnchors(track.rotations, track.frames));
   }
+  if (!explicitTrackFrames) {
+    sharedLower.push(...anchors);
+    // Cached body reduction may otherwise delete a control-only toe/heel motion.
+    if (footControls.length) for (const [i,t] of tracks.entries()) {
+      if (footControls.includes(trackBones[i])) sharedLower.push(...t.keys);
+    }
+  }
   sharedLower = [...new Set(sharedLower)];
   sharedLower.sort((a, b) => a - b);
   const records = [];
   for (const [trackIndex, track] of tracks.entries()) {
-    const keep = (explicitTrackFrames ? explicitTrackFrames[trackIndex] : track.lower ? sharedLower : track.keys)
+    const keep = (denseBones.includes(trackBones[trackIndex]) ? Array.from({length:track.frames},(_,i)=>i) :
+      explicitTrackFrames ? explicitTrackFrames[trackIndex] : track.lower ? sharedLower : track.keys)
       ?.filter((frame) => frame < track.frames);
     if (!keep?.length) fail("sparse", "A sparse track has no keys.");
-    const keys = placementKeys.length ? new Set([...keep, ...placementKeys]) : keep;
+    const arm31 = track.joint === 13 || track.joint === 14 || (track.joint >= 16 && track.joint < 52);
+    const keys = placementKeys.length || (arm31 && pairKeys31.length) ? new Set([...keep, ...placementKeys]) : keep;
+    if (arm31) for (const index of pairKeys31) if (index < track.frames) keys.add(index);
     for (const index of keys) records.push(track.source[index].offset);
     abortIfNeeded(signal);
     await new Promise((resolve) => setTimeout(resolve, 0));
