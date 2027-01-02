@@ -86,6 +86,10 @@ function nameBytes(name, maxBytes, kind) {
   return Uint8Array.from(bytes);
 }
 
+export function vmdMorphName30(name) {
+  return nameBytes(name, 15, 'morph');
+}
+
 export function canWriteVmdBoneName(name) {
   try {
     return nameBytes(name, BONE_NAME_BYTES, "bone").length > 0;

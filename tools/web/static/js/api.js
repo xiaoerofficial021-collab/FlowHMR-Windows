@@ -236,3 +236,8 @@ export function uploadVideo(file, params, onProgress) {
     xhr.send(form);
   });
 }
+
+export const faceStatus30=id=>json('/api/jobs/'+id+'/face-tracks30',{cache:'no-store'});
+export const setFace30=(id,update)=>postJson('/api/jobs/'+id+'/face-tracks30',update);
+export const eyeStatus29=id=>json('/api/jobs/'+id+'/eye-track29',{cache:'no-store'});
+export const setEyes29=(id,enabled)=>postJson('/api/jobs/'+id+'/eye-track29',{enabled});

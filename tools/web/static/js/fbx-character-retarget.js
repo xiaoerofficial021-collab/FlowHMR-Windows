@@ -1,3 +1,4 @@
+import { eyeDriver29, rigEyeIndices29 } from './eye-track29.js';
 import { Matrix4, Quaternion, Vector3 } from "three";
 import { flattenJointCorrections, makePoseOffsets, normalizePoseOffsets, normalizeVrmPoseOffsets } from "./pose-offsets.js";
 import { assertRetargetProfile, CHAINS, customJointEdits, measureProportions, normalizeRetargetProfile, targetSkeleton } from "./retarget-profile.js";
@@ -697,6 +698,11 @@ export function createFbxCharacterRetarget(root, asset, motion, { poseOffsets = 
     }
   }
 
+  const eyeIndices29=rigEyeIndices29(primary.bones,map).filter(i=>!primaryRecords[i].driver&&!primaryRecords[i].copy);
+  if(eyeIndices29.length!==2)eyeIndices29.length=0;
+  const driver29=eyeDriver29(motion,eyeIndices29,primaryRecords.map(rec=>rec.bindRotation),
+    shoulders[0].bindPosition.clone().sub(shoulders[1].bindPosition));
+  let appliedEyes29=false,eyeRevision29=-1;
   let lastFrame = -1;
   function setPoseOffsets(settings) {
     const pose = poseSettings(settings);
@@ -711,7 +717,7 @@ export function createFbxCharacterRetarget(root, asset, motion, { poseOffsets = 
   }
   function apply(frame) {
     if (!Number.isInteger(frame) || frame < 0 || frame >= frames) return false;
-    if (frame === lastFrame) return true;
+    if (frame === lastFrame && eyeRevision29===(motion.eyes29?.revision??0)) return true;
     const withTorso = fk(frame);
     if (!finiteVector(rootOffset)) return false;
     if (support) plants(frame, withTorso);
@@ -777,11 +783,20 @@ export function createFbxCharacterRetarget(root, asset, motion, { poseOffsets = 
         node.updateWorldMatrix(false, true);
       }
     }
+    const found29=driver29.sample(frame);
+    if(found29||appliedEyes29)for(const i of eyeIndices29){
+      const rec=primaryRecords[i],node=rec.node;
+      node.quaternion.copy(rec.localRotation);
+      if(found29)driver29.apply(i,node.quaternion);
+      if(!node.matrixAutoUpdate)node.updateMatrix();
+    }
+    appliedEyes29=found29;
+    eyeRevision29=motion.eyes29?.revision??0;
     primary.updateConstraints?.();
     lastFrame = frame;
     return true;
   }
-  return { apply, setPoseOffsets, editableCorrections, mirrorRotation: edits.mirrorRotation, matched: map.filter((i) => i >= 0).length,
+  return { apply, eyeIndices29, setPoseOffsets, editableCorrections, mirrorRotation: edits.mirrorRotation, matched: map.filter((i) => i >= 0).length,
     sourceToTarget: Array.from(map), support, proportions, nativeIkAvailable:!!explicitControllers.length,
     rootMotionScale:proportions?.strideRatio,
     cameraRig: cameraScale && { scale: cameraScale, pelvis: pelvis.node },
