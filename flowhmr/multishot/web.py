@@ -1,6 +1,5 @@
 """Optional post-task camera endpoints; no model generation or job status mutation."""
 from pathlib import Path
-from threading import Lock
 
 from flask import jsonify, request, send_file
 
@@ -12,7 +11,7 @@ from .timeline import source_body_visibility
 
 
 def register_camera_routes(app, get_job, job_directory, load_joints, tasks=None, *, queue_camera=None):
-    export_lock = Lock()
+    from .camera_files28 import LOCK as export_lock, rename_bundle
 
     def root(job_id):
         if tasks is not None:
@@ -35,7 +34,19 @@ def register_camera_routes(app, get_job, job_directory, load_joints, tasks=None,
             from .ground import stored_floor
             directory = root(job_id)
             camera, report = load_paired_result(directory)
+            labels={}
+            if 'camera_refinement31' in report:
+                from .camera_tracks28 import prepare
+                from .shot_map28 import cached
+                try:
+                    info=cached(directory,camera.track_start,len(camera.RT),save=False)
+                    _,plan=prepare(camera,info,camera.track_start,source31=directory)
+                    labels['views31']=[dict(start=s['start'],end=s['end'],view=s['view'],shot=s['shot'])
+                                       for s in plan['shots']]
+                except (ValueError,OSError):
+                    pass
             return jsonify({**camera.json(stored_floor(directory)),
+                            **labels,
                             'quality': camera_quality(report), 'coverage': report.get('coverage'),
                             'source_body_visible': source_body_visibility(camera, report),
                             'revision': camera_revision(report)})
@@ -43,6 +54,25 @@ def register_camera_routes(app, get_job, job_directory, load_joints, tasks=None,
             return missing()
         except (ValueError, KeyError) as exc:
             return invalid(exc)
+
+    @app.post('/api/jobs/<job_id>/camera/role31')
+    def role_camera31(job_id):
+        # Preview and paired downloads both use exactly the same source-space
+        # fit. No posed mesh, texture, alternate camera or sample is cached.
+        from .camera_refine31 import fit_for_job
+        body=request.get_json(silent=True)
+        if not isinstance(body,dict) or set(body)!={'data','step'}:
+            return jsonify(error='角色机位参数无效。',error_code='camera_options'),400
+        try:
+            directory=root(job_id)
+            camera,report=load_paired_result(directory)
+            fitted,summary=fit_for_job(directory,camera,report,body)
+            return jsonify(RT=fitted.RT.tolist(), K=fitted.K.tolist(), character_framing=summary,
+                           revision=camera_revision(report))
+        except FileNotFoundError:
+            return missing()
+        except (ValueError,KeyError,TypeError,OverflowError) as exc:
+            return jsonify(error=str(exc),error_code='camera_options'),400
 
     @app.post('/api/jobs/<job_id>/camera/prepare')
     def prepare_paired_camera(job_id):
@@ -93,7 +123,7 @@ def register_camera_routes(app, get_job, job_directory, load_joints, tasks=None,
     @app.post('/api/jobs/<job_id>/camera/export')
     def export_paired_camera(job_id):
         body = request.get_json(silent=True)
-        if not isinstance(body, dict) or set(body) - {'format', 'transform'}:
+        if not isinstance(body, dict) or set(body) - {'format', 'transform', 'names28'}:
             return jsonify(error='摄像机导出参数无效。', error_code='camera_options'), 400
         try:
             with export_lock:
@@ -102,6 +132,8 @@ def register_camera_routes(app, get_job, job_directory, load_joints, tasks=None,
                 kind = body.get('format')
                 joints = load_joints(job_id, directory) if kind == 'vmd' else None
                 stream = camera_bundle(directory, kind, joints, body.get('transform'), paired=paired)
+                if body.get("names28") is not None:
+                    stream=rename_bundle(stream,body["names28"])
             return send_file(stream, mimetype='application/zip', as_attachment=True, download_name='camera.zip')
         except FileNotFoundError:
             return missing()

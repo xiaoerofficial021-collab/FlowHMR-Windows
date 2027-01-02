@@ -543,7 +543,8 @@ def build_camera(directory, job, inspection, acquire_sam, device, *, check=lambd
             from .shot_detection import camera_shots
 
             notify('已复用生成阶段的机位与人物观测', 45)
-            detected_shots, shot_images = camera_shots(video, first, len(joints), check)
+            from .shot_map28 import recovery_shots
+            detected_shots, shot_images = recovery_shots(directory,video,first,len(joints),check)
             if job['params'].get('static_camera') and len(shots) <= 1:
                 shots = detected_shots
             boxes = _saved_boxes(directory, first, len(joints))
@@ -583,7 +584,8 @@ def build_camera(directory, job, inspection, acquire_sam, device, *, check=lambd
         from .shot_detection import camera_shots
 
         notify('检测原视频切镜', 5)
-        shots, textured = camera_shots(video, first, len(joints), check)
+        from .shot_map28 import recovery_shots
+        shots, textured = recovery_shots(directory,video,first,len(joints),check)
         rt, K, mode = estimate_shot_cameras(directory, job, shots, first, len(joints), hw, video, device,
                                             check, notify, release_cuda or nullcontext)
         # A single shot can also contain detector dropouts in either camera mode.
@@ -674,6 +676,22 @@ def build_camera(directory, job, inspection, acquire_sam, device, *, check=lambd
             framing_support=framing_support)
     camera = refine_camera_projection(camera, K, points, joints, eligible, report, check=check,
                                       exported_joints=exported_joints, framed_before_wrists=framed_before_wrists)
+    if job['params'].get('image_fit31') and video.is_file():
+        import cv2
+        from .background_refine31 import read_video, refine_background
+        notify('核对背景运镜，过滤人物和录屏界面', 98)
+        def source_frames(indices):
+            return read_video(video, camera.track_start, indices, check)
+        try:
+            revised, diagnostics = refine_background(camera, points, K, exported_joints,
+                                                      eligible, source_frames, check)
+            report['camera_refinement31'] = diagnostics
+            if diagnostics['applied']:
+                report['projection_check'] = projection_check(revised, K, points, exported_joints, eligible)
+                camera = revised
+        except (cv2.error, ValueError, OSError, FloatingPointError, np.linalg.LinAlgError, StopIteration):
+            check()
+            report['camera_refinement31'] = dict(applied=False, reason='background_unavailable')
     visible_ranges = (job.get('fragment_stitching') or {}).get('visible_ranges')
     if visible_ranges is not None:
         report['visible_ranges'] = visible_ranges
