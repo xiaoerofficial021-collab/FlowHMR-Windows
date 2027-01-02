@@ -1160,7 +1160,8 @@ def _crossing_inputs_ready(directory, video_path):
             shutil.rmtree(directory, ignore_errors=True)
             return False
         # A cache built with a different crop policy must be rebuilt, not reused.
-        if meta.get("body_policy", {}).get("version") != BODY_POLICY_VERSION:
+        policy = meta.get("body_policy", {})
+        if policy.get("version") != BODY_POLICY_VERSION or policy.get("nearby_scale") != 1:
             shutil.rmtree(directory, ignore_errors=True)
             return False
         return bool(prepared.tracks)
@@ -1472,7 +1473,7 @@ def run_job(job_id):
 
 # --------------------------------------------------------------------------- person thumbnails
 def save_person_thumbnails(job_id, candidates):
-    """One crop per candidate (at the frame where its box is largest), for the selection list."""
+    """Compare two overlapping people at one instant. Keep normal crops otherwise."""
     import cv2
     from flowhmr.utils.runtime_image_io import write_image
     video = os.path.join(job_dir(job_id), SUB, f"{SUB}_30fps.mp4")
@@ -1480,6 +1481,18 @@ def save_person_thumbnails(job_id, candidates):
     os.makedirs(out_dir, exist_ok=True)
     cap = cv2.VideoCapture(video)
     try:
+        from flowhmr.utils.nearby_people33 import preview_pair, preview_crop
+        pair = preview_pair(candidates)
+        if pair is not None:
+            frame_idx, points = pair
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+            ok, frame = cap.read()
+            if ok:
+                for i, c in enumerate(candidates):
+                    crop = preview_crop(frame, points, i)
+                    write_image(os.path.join(out_dir, f"{i}.jpg"), crop, [cv2.IMWRITE_JPEG_QUALITY, 92])
+                    c.update(duo_frame=frame_idx, duo_side=points[i][1])
+                return
         for c in candidates:
             boxes = np.asarray(c["boxes"], dtype=np.float64)
             k = int(np.argmax((boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])))
@@ -2248,6 +2261,7 @@ def api_rerun(job_id):
         camera_changed = params["static_camera"] != src["params"].get("static_camera", False)
         scan_range = job_detection_range(params)
         detection_changed = (reselect or legacy_join or job_detection_range(src["params"]) != scan_range or
+                             bool(params.get("crossing_opt")) != bool(src["params"].get("crossing_opt")) or
                              not cached_detection_matches(os.path.join(src_sub, bbox_name), scan_range))
         if detection_changed:
             skip += (bbox_name,)
