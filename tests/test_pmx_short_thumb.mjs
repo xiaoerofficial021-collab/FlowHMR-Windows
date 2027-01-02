@@ -69,4 +69,18 @@ test("a two-link PMX thumb inherits the motion of its missing metacarpal once", 
   assert.ok(Math.abs(before[1].angleTo(after[1]) - .51) < 1e-6);
   for (const i of [0,2,3,4]) assert.ok(before[i].angleTo(after[i]) < 1e-6);
   pose(0).forEach((q,i) => assert.ok(before[i].angleTo(q) < 1e-6));
+
+  // A correction should change one joint on one frame, exactly once, even
+  // when the preview seeks repeatedly or the user undoes the edit.
+  const saved = quaternions.slice();
+  solver.handEdits.push({ kind:'offset', start:1, end:1, weight:1, fade:0,
+    targets:[[35, new Quaternion().setFromAxisAngle(new Vector3(0,1,0), .2).toArray()]] });
+  const changed = pose(1);
+  assert.ok(Math.abs(after[1].angleTo(changed[1]) - .2) < 1e-6);
+  for (const i of [0,2,3,4]) assert.ok(after[i].angleTo(changed[i]) < 1e-6);
+  pose(0).forEach((q,i) => assert.ok(before[i].angleTo(q) < 1e-6));
+  pose(1).forEach((q,i) => assert.ok(changed[i].angleTo(q) < 1e-6));
+  solver.handEdits.pop();
+  pose(1).forEach((q,i) => assert.ok(after[i].angleTo(q) < 1e-6));
+  assert.deepEqual(quaternions, saved);
 });
