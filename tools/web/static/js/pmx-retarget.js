@@ -1,4 +1,6 @@
 import { Quaternion, Vector3 } from "three";
+import { fingertipAxes } from "./finger-axes.js";
+// Modified by FlowHMR Detail 2.4 for windows-v0.5.1. See LICENSE.
 import { canWriteVmdBoneName } from "./pmx-vmd.js";
 import { makeHandPairFit } from "./pmx-hand-fit.js";
 import { makePmxNativeIk } from "./pmx-native-ik.js";
@@ -299,6 +301,38 @@ const easeContact = (x) => {
   return t * t * (3 - 2 * t);
 };
 
+
+// Gentle one-point support correction in source metres. Reject a one-frame
+// height glitch, a flat stance, clearance with no support, and airborne feet.
+function detailPivots(frameCount, side, soles, contacts, floor, scale, clearance, release) {
+  const index = (f,k) => 4*f+side*2+k;
+  for (const high of [0,1]) {
+    const evidence = new Float32Array(frameCount);
+    const gap = new Float32Array(frameCount);
+    for (let f=0;f<frameCount;f++) {
+      const h=index(f,high), l=index(f,1-high);
+      const lift=soles[h]-soles[l], base=soles[l]-floor;
+      if (![lift,base,contacts[l],contacts[h]].every(Number.isFinite) ||
+          lift<.004 || lift>.22 || Math.abs(base)>.035) continue;
+      gap[f]=lift;
+      const support=easeContact((contacts[l]-.62)/.28);
+      const bias=easeContact((contacts[l]-contacts[h]-.10)/.46);
+      evidence[f]=support*bias*easeContact((lift-.004)/.012)*easeContact((.035-Math.abs(base))/.021);
+    }
+    for (let f=0;f<frameCount;f++) {
+      const before=f>0 && Math.abs(gap[f]-gap[f-1])<.050 ? evidence[f-1] : 0;
+      const after=f+1<frameCount && Math.abs(gap[f]-gap[f+1])<.050 ? evidence[f+1] : 0;
+      const weight=Math.min(evidence[f],Math.max(before,after));
+      if (!(weight>0)) continue;
+      const h=index(f,high), l=index(f,1-high);
+      const wanted=clearance[l]+scale*gap[f];
+      // Only return detail suppressed by the original clearance dead band.
+      clearance[h]+=weight*Math.min(.014*scale,Math.max(0,wanted-clearance[h]));
+      release[h]=weight;
+    }
+  }
+}
+
 function soleGroundingProfile(motion, contacts, legs) {
   const { frames, floor, soles } = motion;
   if (soles?.length !== frames * 4) return null;
@@ -307,6 +341,7 @@ function soleGroundingProfile(motion, contacts, legs) {
   const guard = new Float32Array(frames * 4);
   const settle = new Float32Array(frames * 4);
   const downward = new Float32Array(frames * 4);
+  const release = new Float32Array(frames * 4);
   for (const side of [0, 1]) {
     const { length, sourceLength } = legs[side].chain;
     const scale = Math.max(0.5, Math.min(1.4, sourceLength > EPSILON ? length / sourceLength : 1));
@@ -349,8 +384,9 @@ function soleGroundingProfile(motion, contacts, legs) {
         downward[j] = still * easeContact((0.055 - height) / 0.04);
       }
     }
+    detailPivots(frames, side, soles, contacts, floor, scale, clearance, release);
   }
-  return { weight, clearance, guard, settle, downward };
+  return { weight, clearance, guard, settle, downward, release };
 }
 
 function bridgeSoleContacts(motion) {
@@ -422,7 +458,7 @@ function contactRuns(motion, part, sourceJoint) {
 /** Prepare a deterministic, actor-local PMX preview for one saved motion.
  * The caller owns clip timing and any external group transform for multiple actors.
  */
-export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, independentIk = false } = {}) {
+export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, independentIk = false, handEdits = [] } = {}) {
   const { bones, unitScale: scale } = rest;
   const { frames, joints, quaternions, contacts, floor, soles } = motion;
   if (!Number.isFinite(scale) || scale <= 0 || !bones?.length || mesh.skeleton?.bones.length !== bones.length) {
@@ -463,6 +499,8 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
   const restLocal = bones.map((b) => quaternion(b.quaternion));
   const invRestLocal = restLocal.map((q) => q.clone().invert());
   const localPosition = bones.map((b) => vector(b.position));
+  const skinTips = motion.naturalFingers && !manual
+    ? fingertipAxes(mesh, map, bindPosition, meshPosition, meshRotation, scale) : null;
   const handReference = {
     map, source, target: bindPosition,
     descends(child, ancestor) {
@@ -472,6 +510,7 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
       return false;
     },
     tailDirection(i) {
+      if (skinTips?.has(i)) return skinTips.get(i).clone();
       const { connectIndex, offsetPosition } = bones[i].pmx ?? {};
       if (Number.isInteger(connectIndex) && parents[connectIndex] === i) {
         return bindPosition[connectIndex].clone().sub(bindPosition[i]);
@@ -814,7 +853,8 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
       if (weight <= 0) continue;
       const sourcePitch = grounding ? grounding.clearance[part + 1] - grounding.clearance[part]
         : sourceFootY(frame, 10 + s, 2 * s + 1) - sourceFootY(frame, 7 + s, 2 * s);
-      const lift = grounding ? Math.max(-0.11, Math.min(0.11, sourcePitch))
+      const cap = grounding ? .11 + .035*Math.max(grounding.release[part], grounding.release[part+1]) : .11;
+      const lift = grounding ? Math.max(-cap, Math.min(cap, sourcePitch))
         : sourcePitch < 0
           ? Math.max(-0.11, sourcePitch) * (1 - heelConfidence) * easeContact((toeConfidence - 0.5) / 0.47)
           : Math.min(0.11, sourcePitch) * (1 - toeConfidence) * easeContact((heelConfidence - 0.5) / 0.47);
@@ -1029,7 +1069,7 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
         const run = track?.runs[track.frameToRun[frame]];
         if (run && strength > 0.5) {
           const blend = easeContact(Math.min((frame - run.start) / 3, (run.end - 1 - frame) / 3));
-          const weight = blend * strength;
+          const weight = blend * strength * (1 - (grounding?.release[j] ?? 0));
           correction.x += (run.anchor.x - foot.x) * weight;
           correction.z += (run.anchor.z - foot.z) * weight;
           locked += weight;
@@ -1329,10 +1369,39 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
     }
   }
 
+  // Apply final target-local rotations, after body fit, foot IK and append.
+  // A sample or preview must never feed back into the next source frame.
+  const detailQ = new Quaternion(), detailEnd = new Quaternion();
+  function applyFingerDetail(frame, joint, q) {
+    if (joint < 20 || joint > 51 || !handEdits.length) return;
+    for (const edit of handEdits) {
+      if (frame < edit.start || frame > edit.end) continue;
+      const hit = edit.targets.find(t => t[0] === joint);
+      if (!hit) continue;
+      if (edit.kind==='grip' && hit[1][Math.round(frame)-edit.start]===null) continue;
+      const u = Math.min(1, (frame-edit.start+1)/(edit.fade+1), (edit.end-frame+1)/(edit.fade+1));
+      const strength = edit.weight * u * u * (3-2*u);
+      detailQ.fromArray(edit.kind==='grip'?hit[1][Math.round(frame)-edit.start]:hit[1]).normalize();
+      if (edit.kind === 'offset') {
+        detailQ.premultiply(q);
+      } else if (hit[2]) {
+        detailQ.slerp(detailEnd.fromArray(hit[2]).normalize(), (frame-edit.start+1)/(edit.end-edit.start+2));
+      }
+      q.slerp(detailQ, strength).normalize();
+    }
+  }
+
   function apply(frame) {
     if (!evaluate(frame)) return false;
     writeSkeleton();
     if (ikMode) solveNativeSkeleton();
+    if (handEdits.length) {
+      for (let j=20; j<52; ++j) {
+        const i=map[j];
+        if (i>=0 && sourceForBone[i]===j) applyFingerDetail(frame, j, skin[i].quaternion);
+      }
+      mesh.updateMatrixWorld(true);
+    }
     return true;
   }
 
@@ -1386,6 +1455,9 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
     }
     vmd = { get tracks() { return ikMode ? ikTracks : fkTracks; }, ikNames,
       get ikEnabledNames() { return ikMode ? liveFootTracks : []; },
+      get footControlIndices() {
+        return ikMode ? [...nativeIk.moving].filter(([,c]) => controllerLeg.has(c)).map(([i]) => i) : [];
+      },
       get controllerTracks() { return ikMode ? controllerTracks : []; }, rootBoneIndex: root, sample(frame, qs, ts, placement) {
       const tracks = ikMode ? ikTracks : fkTracks;
       const yaw = placement?.yaw ?? 0;
@@ -1419,6 +1491,7 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
             point.copy(tweaks.translation.get(sourceForBone[i])).divideScalar(scale).toArray(ts, j * 3);
           }
           authored.copy(ikMode ? skin[i].quaternion : localRotation[i]);
+          applyFingerDetail(frame, sourceForBone[i], authored);
         }
         // A PMX player applies append inheritance when it evaluates the rig.
         // Only write authored rotation so it is applied once after import.
@@ -1497,6 +1570,7 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
   }
   return { apply, vmd, setPoseOffsets, editableCorrections, nativeIkAvailable: nativeIk.available, nativeControllers, mirrorRotation, matched: map.filter((i) => i >= 0).length,
     sourceToTarget: Array.from(map), shortThumbs, createFingerPlayback, skippedGrants, support, rootMotionScale, proportions,
+    handEdits,
     cameraRig: cameraScale && { scale: cameraScale, pelvis: skin[map[0]],
       sampledPelvis: (out) => edits.position(worldPosition[map[0]], offset, worldPosition[map[0]], out) } };
 }
