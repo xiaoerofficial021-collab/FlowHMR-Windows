@@ -1,10 +1,17 @@
+import {faceData30,hasFace30,applyFace30} from './face-track30.js';
+import { eyeSlot29 } from './eye-track29.js';
+import { fingertipAxes } from "./finger-axes.js";
+import { initReview28 } from "./review28.js";
+// Modified by FlowHMR Detail 2.2 for windows-v0.5.1. See LICENSE.
 // "Result" card: three.js viewer for the generated SMPL-H mesh sequence, playback controls
 // and synchronisation with the source video.
 import * as THREE from "three";
+import { mountFingers } from "./finger-detail.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { $, show, personColor, edgeDistance } from "./utils.js";
 import { appError, localize, message as m, setAttr, setText, t } from "./i18n.js";
 import * as api from "./api.js";
+import { collectRole31 } from "./role-camera31.js";
 import { initPreviewCharacter } from "./preview-character.js";
 import { applySourceCamera, sourceViewport, pelvisCameraTransform, animatedCameraTransform } from './paired-camera.js';
 import { sampleFrame, sameFrameSegment, scenePlacement, sceneActorVisible } from './frame-sample.js';
@@ -505,6 +512,7 @@ export function initViewer(preview) {
   }
 
   function beginKeyframeSeek(event) {
+    if(event.target.id==="reviewTrack28")return;
     if (!keyframeChannelsOpen || !keyframeSummary || event.altKey || event.button !== 0) return;
     if (event.target.closest?.(".timeline-zoom-x, .timeline-zoom-y, .timeline-channels-toggle, #playhead")) return;
     event.preventDefault();
@@ -862,6 +870,7 @@ export function initViewer(preview) {
   }
 
   function applyTargetKeyframes(actor, frame) {
+    if (actor.character?.rig?.handEdits?.length) return false;
     const cache = targetKeyframeCache;
     if (!cache || cache.actorId !== actor.id || cache.asset !== actor.character?.asset) return false;
     if (!Number.isFinite(frame) || frame < 0 || frame >= cache.frames) return false;
@@ -1133,8 +1142,11 @@ export function initViewer(preview) {
     }
   }
 
+  let review28;
   const character = initPreviewCharacter(() => actors, (editedActor) => {
+    review28?.invalidate();
     const previewChanged = updateSourceAvailability();
+    if (sourceView && !editedActor) refreshRole31();
     if (editedActor && !previewChanged) {
       // While adjusting retarget offsets only the draft rig needs a redraw.
       drawActorFrame(editedActor, state.visualFrame);
@@ -1156,6 +1168,13 @@ export function initViewer(preview) {
     }
   });
   $("retargetDialog").addEventListener("close",syncSkeletonDisplay);
+  review28=initReview28({
+    actors:()=>actors, character, state, jump:jumpTo, frameLabel:f=>frameNumber(f),
+    redraw:syncSkeletonDisplay, sourceBody:sourceBodyPreview,
+    enable() {
+      if(!showSkeletonOverlay && showSkin){showSkeletonOverlay=true;localStorage.setItem("flowhmr-skeleton","on");}
+    }
+  });
 
   function updateOrthographic() {
     const halfHeight = camera.position.distanceTo(controls.target) * Math.tan(THREE.MathUtils.degToRad(perspective.fov / 2));
@@ -1257,11 +1276,64 @@ export function initViewer(preview) {
   const cameraSubject = () => actors[0];
   const identityCamera = { scale: 1, translation: [0, 0, 0] };
   const cameraPelvis = new THREE.Vector3();
+  // Keep the source camera untouched. PMX projection depends on the actor
+  // currently loaded, so invalidate on a new task, camera or rig.
+  let baseCamera31=null, fitted31=null, activeFit31=null;
+  function resetRole31(data=null) {
+    activeFit31?.abort();
+    activeFit31=null;
+    fitted31=null;
+    baseCamera31=cameraData=data;
+  }
+  async function prepareRole31(data,sessionSignal) {
+    if (!data || data!==baseCamera31) return;
+    activeFit31?.abort();
+    const entry = cameraSubject()?.character, jobId=state.jobId;
+    if (!entry?.motion?.imageFit31 || !entry.rig.cameraRig || entry.asset.kind!=='pmx'
+        || actors.length!==1 || state.scene || !jobId) {
+      cameraData=data;
+      return;
+    }
+    if (fitted31?.rig===entry.rig && fitted31?.pose===entry.poseOffsets) {
+      cameraData=fitted31.data;
+      return;
+    }
+    cameraData=data;
+    const ctl=activeFit31=new AbortController(), cancel=()=>ctl.abort();
+    sessionSignal?.addEventListener('abort',cancel,{once:true});
+    const { asset,motion,poseOffsets,rig:live }=entry;
+    try {
+      const {createPmxRetarget}=await import('./pmx-retarget.js');
+      ctl.signal.throwIfAborted();
+      // Use a disposable rig so sampling cannot move the visible actor.
+      const mesh=asset.clone();
+      let spec;
+      try {
+        const rig=createPmxRetarget(mesh,asset.rest,motion,{poseOffsets,handEdits:live.handEdits?.slice()??[]});
+        spec=await collectRole31(asset,mesh,rig,motion,ctl.signal);
+      } finally { asset.releaseClone(mesh); }
+      if (!spec) return;
+      const fit=await api.cameraRole31(jobId,spec,ctl.signal);
+      if (ctl.signal.aborted || baseCamera31!==data || live!==cameraSubject()?.character?.rig ||
+          data.revision!==fit.revision || fit.RT?.length!==data.RT.length || fit.K?.length!==data.K.length) return;
+      cameraData={...data,...fit};
+      fitted31={rig:live,pose:poseOffsets,data:cameraData};
+    } catch (error) {
+      if (!ctl.signal.aborted) console.warn('PMX 原片机位校准未完成，已沿用原摄像机。',error);
+    } finally {
+      sessionSignal?.removeEventListener('abort',cancel);
+      if (activeFit31===ctl) activeFit31=null;
+    }
+  }
+  function refreshRole31() {
+    void prepareRole31(baseCamera31).then(()=>{ if (sourceView) updateSourceCamera(); });
+  }
 
   function updateSourceAvailability() {
     const previous = cameraNeedsSourceBody;
     const entry = cameraSubject()?.character;
     cameraNeedsSourceBody = !!entry && !entry.rig.cameraRig;
+    show('fitCamera28',!!entry?.rig.cameraRig && entry.asset.kind==='pmx' && !state.scene && actors.length===1);
     sourceCamera.setPreviewHint(cameraNeedsSourceBody ? m('camera.preview_source_body') : '');
     return sourceView && cameraNeedsSourceBody !== previous;
   }
@@ -1273,8 +1345,57 @@ export function initViewer(preview) {
     return pelvisCameraTransform(rig.scale, entry.motion, actorFrame(actor, frame),
       cameraPelvis.toArray(), scenePlacement(actor.sceneTrack, sourceStart(state.meta) + frame));
   }
-  async function exportCameraTransform(signal) {
+  function frameSampler28(asset,mesh,rig,frames) {
+    // Use only head, body and finger geometry already mapped to the current PMX.
+    const bones=mesh.skeleton.bones, rest=asset.rest, bp=rest.bones, map=rig.sourceToTarget;
+    const step=Math.max(1,Math.ceil(frames/1800)),data=[];
+    const required=[0,1,2,4,5,7,8,15,16,17,18,19,20,21];
+    if(!required.every(j=>bones[map[j]]))throw new Error("当前 PMX 的躯干或四肢映射不完整，请使用普通 VMD 相机。");
+    const bind=bp.map(b=>new THREE.Vector3().fromArray(b.worldPosition));
+    const head=map[15];
+    const point=new THREE.Vector3();
+    const left=bp.find(b=>b.name==="左目"),right=bp.find(b=>b.name==="右目");
+    const headRef=bind[head].clone();
+    const width=bind[map[16]].distanceTo(bind[map[17]]);
+    if(left&&right) {
+      point.fromArray(left.worldPosition).lerp(new THREE.Vector3().fromArray(right.worldPosition),.5);
+      if(point.distanceTo(headRef)<.85*width)headRef.copy(point);
+      else headRef.y+=.16*width;
+    } else headRef.y+=.16*width;
+    headRef.applyMatrix4(new THREE.Matrix4().fromArray(bp[head].worldMatrix).invert());
+    const tips=fingertipAxes(mesh,map,bind,new THREE.Vector3(),new THREE.Quaternion(),rest.unitScale);
+    const distal=Array.from({length:10},(_,d)=>{
+      const i=map[d*3+24],prev=map[d*3+23];
+      if(!bind[i]||!bind[prev]||i===prev)return null;
+      const axis=bind[i].clone().sub(bind[prev]);
+      const delta=tips.get(i)??axis.multiplyScalar(.8);
+      const tip=bind[i].clone().add(delta).applyMatrix4(new THREE.Matrix4().fromArray(bp[i].worldMatrix).invert());
+      return {tip,i};
+    });
+    function sample(f) {
+      if(f%step)return;
+      mesh.updateMatrixWorld(true);
+      const row=[];
+      const read=()=>point.toArray().map(x=>Math.round(x*1.e6)/1.e6);
+      for(let j=0;j<52;j++) {
+        const bone=bones[map[j]] || bones[map[j>=37?21:j>=22?20:0]];
+        point.setFromMatrixPosition(bone.matrixWorld);
+        row.push(read());
+      }
+      point.copy(headRef).applyMatrix4(bones[head].matrixWorld);row.push(read());
+      for(const [k,slot] of distal.entries()) {
+        if(!slot){row.push(row[k<5?20:21]);continue;}
+        point.copy(slot.tip).applyMatrix4(bones[slot.i].matrixWorld);row.push(read());
+      }
+      data.push(row);
+    }
+    return {sample,spec:{step,data}};
+  }
+
+  async function exportCameraTransform(signal,fit28=false) {
     const actor = cameraSubject(), entry = actor?.character;
+    if (fit28 && (!entry?.rig.cameraRig || entry.asset.kind!=='pmx'||state.scene||actors.length!==1))
+      throw new Error("适配构图需要单人任务和一个 PMX 预览角色。");
     if (!entry?.rig.cameraRig) return identityCamera;
     const { asset, libraryId, motion, poseOffsets } = entry;
     const pmx = asset.kind === 'pmx';
@@ -1282,15 +1403,18 @@ export function initViewer(preview) {
     signal.throwIfAborted();
     const mesh = asset.clone();
     try {
-      const rig = pmx ? solver.createPmxRetarget(mesh, asset.rest, motion, { poseOffsets })
+      const rig = pmx ? solver.createPmxRetarget(mesh, asset.rest, motion, { poseOffsets, handEdits:fit28?(entry.rig.handEdits?.slice()??[]):[] })
         : solver.createFbxCharacterRetarget(mesh, asset, motion, { poseOffsets, libraryId });
       const { scale, pelvis } = rig.cameraRig;
+      const spec31=fit28 && motion.imageFit31 ? await collectRole31(asset,mesh,rig,motion,signal) : null;
+      const sampler28=fit28 && !spec31 ? frameSampler28(asset,mesh,rig,motion.frames) : null;
       const target = new THREE.Vector3(), offsets = [];
       let nextYield = performance.now() + 20;
       for (let f = 0; f < motion.frames; f++) {
         signal.throwIfAborted();
         if (!rig.apply(f)) throw appError('retarget.export_failed');
         pelvis.getWorldPosition(target);
+        sampler28?.sample(f);
         const actorPlacement = scenePlacement(actor.sceneTrack, sourceStart(actor.meta) + f);
         offsets.push(pelvisCameraTransform(scale, motion, f, target.toArray(), actorPlacement).translation);
         if (performance.now() >= nextYield) {
@@ -1298,7 +1422,10 @@ export function initViewer(preview) {
           nextYield = performance.now() + 20;
         }
       }
-      return animatedCameraTransform(scale, sourceStart(actor.meta), offsets);
+      const transform28=animatedCameraTransform(scale,sourceStart(actor.meta),offsets);
+      if (spec31) transform28.pmx_frame31=spec31;
+      if(sampler28)transform28.pmx_frame28=sampler28.spec;
+      return transform28;
     } finally {
       asset.releaseClone(mesh);
     }
@@ -1316,7 +1443,11 @@ export function initViewer(preview) {
     const label = sourceFrameValid
       ? (sourceActorVisible(state.visualFrame) ? 'view.source_camera' : 'view.source_camera_cutaway')
       : 'view.source_camera_gap';
-    setText($('viewportName'), m(label));
+    const index31=Math.floor(sourceStart(state.meta)+frame-cameraData.track_start);
+    const shot31=sourceFrameValid && cameraData.views31?.find(s=>s.start<=index31 && index31<s.end);
+    setText($('viewportName'), shot31
+      ? ()=>t(label)+' · '+shot31.view+' / '+shot31.shot
+      : m(label));
     invalidate();
   }
   function showSourceQuality() {
@@ -1329,6 +1460,7 @@ export function initViewer(preview) {
   }
   const sourceCamera = bindSourceCamera({
     exportTransform: exportCameraTransform,
+    prepareView: prepareRole31,
     showing: () => sourceView,
     exit: () => setProjection(orbitCamera),
     enter: () => {
@@ -1347,7 +1479,8 @@ export function initViewer(preview) {
       updateSourceCamera();
     },
     replaceCamera: (data) => {
-      cameraData = data;
+      resetRole31(data);
+      if (sourceView) refreshRole31();
       if (sourceView) actors.forEach((actor) => drawActorFrame(actor,state.visualFrame));
       syncGround();
       showSourceQuality();
@@ -1406,6 +1539,7 @@ export function initViewer(preview) {
   };
 
   function removeActors() {
+    review28?.reset();
     character.releaseActors(actors);
     for (const actor of actors) {
       removeSkeleton(actor);
@@ -1494,6 +1628,7 @@ export function initViewer(preview) {
   const boneScale = new THREE.Vector3(), boneRotation = new THREE.Quaternion(), boneMatrix = new THREE.Matrix4();
   const inverseActor = new THREE.Matrix4();
   function pickSkeletonJoint(event) {
+    if(review28.active)return;
     if (sourceBodyPreview() || (sourceView && !sourceFrameValid)) return;
     const bounds = renderer.domElement.getBoundingClientRect();
     const [left, top, width, height] = sourceView
@@ -1546,16 +1681,113 @@ export function initViewer(preview) {
     skeletonPress = null;
   });
 
+  function makeGuides28() {
+    // The pose is always read from the displayed rig. These small guide lines
+    // have no influence on solving, export, selection or animation keyframes.
+    const positions=new THREE.BufferAttribute(new Float32Array(13*6),3).setUsage(THREE.DynamicDrawUsage);
+    const colors=new THREE.BufferAttribute(new Float32Array(13*6),3);
+    const geometry=new THREE.BufferGeometry().setAttribute("position",positions).setAttribute("color",colors);
+    const material=new THREE.LineBasicMaterial({vertexColors:true, transparent:true, depthTest:false,
+      depthWrite:false, toneMapped:false, fog:false});
+    const layer=new THREE.LineSegments(geometry,material);
+    layer.frustumCulled=false;
+    layer.name="PMX finger and head guides";
+    layer.renderOrder=7;layer.visible=false;
+    const cache=new WeakMap();
+    const v=new THREE.Vector3(), color=new THREE.Color();
+    function resting(display) {
+      const {mesh,rig,asset}=display;
+      const map=rig.sourceToTarget;
+      const rest=asset.rest;
+      if(!map||!rest?.bones?.length||!Number.isFinite(rest.unitScale))return [];
+      const segments=[];
+      const bind=rest.bones.map(b=>new THREE.Vector3().fromArray(b.worldPosition));
+      const tips=fingertipAxes(mesh,map,bind,new THREE.Vector3(),new THREE.Quaternion(),rest.unitScale);
+      const paint=[0x6ee7ff,0xacff8d,0xff9ab5,0xe2b3ff,0xffbd69];
+      function line(i,a,b,hex) {
+        if (!rest.bones[i]?.worldMatrix||a.distanceToSquared(b)<1e-9)return;
+        const inverse=new THREE.Matrix4().fromArray(rest.bones[i].worldMatrix).invert();
+        const start=a.clone().applyMatrix4(inverse),end=b.clone().applyMatrix4(inverse);
+        if(start.toArray().every(Number.isFinite)&&end.toArray().every(Number.isFinite))
+          segments.push({i,start,end,hex});
+      }
+      for(let j=24;j<52;j+=3) {
+        const i=map[j], prev=map[j-1];
+        if(!bind[i]||!bind[prev]||i===prev)continue;
+        const axis=bind[i].clone().sub(bind[prev]),len=axis.length();
+        if(!(len>.0001))continue;
+        const pmx=rest.bones[i].pmx;
+        const legible=d=>d&&d.length()>.2*len&&d.length()<1.78*len&&d.angleTo(axis)<.56;
+        let tip=tips.get(i);
+        const child=pmx?.connectIndex;
+        if(!legible(tip)&&rest.bones[child]?.parent===i)tip=bind[child].clone().sub(bind[i]);
+        if(!legible(tip)&&pmx?.offsetPosition) {
+          const [x,y,z]=pmx.offsetPosition;
+          tip=new THREE.Vector3(x,y,-z).multiplyScalar(rest.unitScale);
+        }
+        if(!legible(tip))continue;
+        line(i,bind[i],bind[i].clone().add(tip),paint[((j-24)/3)%5]);
+      }
+      const head=map[15],left=bind[map[16]],right=bind[map[17]];
+      if(bind[head]&&left&&right){
+        const up=new THREE.Vector3(0,1,0),side=left.clone().sub(right);side.y=0;
+        const scale=side.length();
+        if(scale>.01){
+          side.normalize();
+          const front=side.clone().cross(up).normalize();
+          // Fixed offsets on the rigid head bone, with no eye or facial channels.
+          const center=bind[head].clone().addScaledVector(up,scale*.16);
+          line(head,bind[head],center,0xffda77);
+          line(head,center.clone().addScaledVector(side,-scale*.19),center.clone().addScaledVector(side,scale*.19),0xffda77);
+          line(head,center,center.clone().addScaledVector(front,scale*.32),0xfff4cd);
+        }
+      }
+      return segments;
+    }
+    layer.update28=(display,bones,actorInverse)=>{
+      layer.visible=false;
+      if(display?.asset?.kind!=="pmx"||!display.rig)return;
+      if(!cache.has(display.rig))cache.set(display.rig,resting(display));
+      let n=0;
+      for(const {i,start,end,hex} of cache.get(display.rig)) {
+        const bone=bones[i];
+        if(!bone)continue;
+        color.setHex(hex);
+        for(const pt of [start,end]){
+          v.copy(pt).applyMatrix4(bone.matrixWorld).applyMatrix4(actorInverse);
+          positions.setXYZ(n,v.x,v.y,v.z);
+          colors.setXYZ(n,color.r,color.g,color.b);n++;
+        }
+      }
+      geometry.setDrawRange(0,n);
+      positions.needsUpdate=colors.needsUpdate=true;
+      layer.visible=n>0;
+    };
+    return layer;
+  }
+
   function drawSkeletonFrame(actor, frame) {
     const { skeleton } = actor;
     if (!skeleton?.group.visible) return;
-    const { points, lines, cones, stride, joints, edges, parents } = skeleton;
-    if ($("retargetDialog").open && actor.character && !sourceBodyPreview()) {
-      const { mesh, rig } = actor.character;
-      const bones = characterBones(actor.character);
+    const { points, lines, cones, stride, edges, parents } = skeleton;
+    const prior=review28.current(actor);
+    const joints=prior?.motion.joints??skeleton.joints;
+    const display=prior?.entry??actor.character;
+    skeleton.guides28.visible=false;
+    const mapped=!!(($("retargetDialog").open || review28.target)&&display&&!sourceBodyPreview());
+    if(skeleton.mapped28!==mapped){
+      skeleton.mapped28=mapped;
+      skeleton.bones.material.color.setHex(mapped?0x39dce5:0xffb860);
+      skeleton.jointMarkers.material.color.setHex(mapped?0xbafffa:0xffe8a9);
+      cones.material.color.setHex(mapped?0x55d0da:0xb2b2b2);
+    }
+    if (mapped) {
+      const { mesh, rig } = display;
+      const bones = characterBones(display);
       actor.group.updateWorldMatrix(true, false);
       mesh.updateMatrixWorld(true);
       inverseActor.copy(actor.group.matrixWorld).invert();
+      if(!cones.visible) skeleton.guides28.update28(display,bones,inverseActor);
       for (let j = 0; j < parents.length; j++) {
         const bone = bones[rig.sourceToTarget[j]];
         if (bone) boneHead.setFromMatrixPosition(bone.matrixWorld).applyMatrix4(inverseActor).toArray(points.array, j * 3);
@@ -1608,12 +1840,14 @@ export function initViewer(preview) {
     setAttr($("skeletonOverlayLabel"), "title", m(character.active
       ? $("retargetDialog").open ? "pose.target_overlay" : "character.skeleton" : "view.skeleton_hint"));
     for (const actor of actors) {
+      review28?.syncMode();
       const mesh = actor.character?.mesh;
       const skinVisible = !only || !actor.skeleton;
       const source = sourceBodyPreview();
+      const primary28=review28?.visibility(actor,skinVisible,source)??true;
       actor.body.visible = (!mesh || source) && skinVisible;
       if (mesh) {
-        mesh.visible = !source && skinVisible;
+        mesh.visible = primary28 && !source && skinVisible;
         syncCharacterWire(mesh);
       }
       if (actor.skeleton) {
@@ -1623,6 +1857,7 @@ export function initViewer(preview) {
         jointMarkers.visible = !coneToggle.checked;
         cones.visible = coneToggle.checked;
         cones.material.depthTest = cones.material.depthWrite = only;
+        cones.material.transparent=!only;
       }
       drawActorFrame(actor, state.visualFrame);
     }
@@ -1646,7 +1881,7 @@ export function initViewer(preview) {
     const points = attribute(stride), lines = attribute(edges.length * 3);
     const pointsGeometry = new THREE.BufferGeometry().setAttribute("position", points);
     const linesGeometry = new THREE.BufferGeometry().setAttribute("position", lines);
-    const xray = { depthTest: false, depthWrite: false };
+    const xray = { depthTest: false, depthWrite: false, transparent:true, fog:false, toneMapped:false };
     const bones = new THREE.LineSegments(linesGeometry, new THREE.LineBasicMaterial({ color: 0xffb860, ...xray }));
     const joints = new THREE.Points(pointsGeometry, new THREE.PointsMaterial({ color: 0xffe8a9, size: 4, sizeAttenuation: false, ...xray }));
     const cones = makeBoneCones(edges.length / 2, xray);
@@ -1654,9 +1889,13 @@ export function initViewer(preview) {
     bones.renderOrder = 4; joints.renderOrder = 5;
     bones.frustumCulled = joints.frustumCulled = false;
     const group = new THREE.Group();
-    group.add(bones, joints, cones);
+    // Transparent PMX materials are rendered after all opaque geometry, even
+    // opaque objects with depth testing disabled. Keep guides in the last pass.
+    const guides28=makeGuides28();
+    group.renderOrder=1000;
+    group.add(bones, joints, cones, guides28);
     actor.group.add(group);
-    actor.skeleton = { group, points, lines, bones, cones, jointMarkers: joints, stride, joints: info.joints, edges, parents };
+    actor.skeleton = { group, points, lines, bones, cones, guides28, jointMarkers: joints, stride, joints: info.joints, edges, parents };
     syncSkeletonDisplay();
   }
   skeletonToggle.addEventListener("change", () => {
@@ -1713,7 +1952,9 @@ export function initViewer(preview) {
   }
 
   function drawActorFrame(actor, globalFrame) {
-    const { body, group, meta, verts } = actor;
+    const { body, group, meta } = actor;
+    const prior28=review28.current(actor);
+    const verts=prior28?.verts??actor.verts;
     const source = sourceStart(state.meta) + globalFrame;
     const { yaw, offset } = scenePlacement(actor.sceneTrack, source);
     if (group.rotation.y !== yaw) {
@@ -1729,13 +1970,19 @@ export function initViewer(preview) {
     const anchor = sourceView && !sourceBodyPreview() && actor === cameraSubject() && actor.character?.rig.cameraRig;
     if (anchor) actor.character.rig.apply(Math.max(0, Math.min(f, meta.num_frames - 1)));
     if (!group.visible) return;
+    if (prior28?.entry && !sourceBodyPreview()) {
+      prior28.entry.rig.apply(f);
+      drawSkeletonFrame(actor,f);
+      return;
+    }
     if (actor.character && !sourceBodyPreview()) {
       const cached = applyTargetKeyframes(actor, f);
       // PMX cached poses already contain the final native-IK/append result.
       // Do not run the dense solver again and mix it with the sparse curves.
       const needsDense = !cached || actor.character.asset.kind !== "pmx";
-      if (needsDense && !anchor && (actor.character.mesh.visible || ($("retargetDialog").open && actor.skeleton?.group.visible))) actor.character.rig.apply(f);
+      if (needsDense && !anchor && (actor.character.mesh.visible || (($("retargetDialog").open || review28.target) && actor.skeleton?.group.visible))) actor.character.rig.apply(f);
       if (needsDense && cached) applyTargetKeyframes(actor, f);
+      applyFace30(actor.character.mesh,faceData30(actor.id),f);
       drawSkeletonFrame(actor, f);
       return;
     }
@@ -1765,6 +2012,50 @@ export function initViewer(preview) {
     state.prevRoot.copy(root);
   }
 
+  function syncFaceFrame30(){
+    if(!state.meta||state.frame<0||!actors.some(a=>hasFace30(a.id)))return;
+    window.dispatchEvent(new CustomEvent('flowhmr:face30-frame',{detail:actors.map(a=>({
+      id:a.id,person:a.number,frame:Math.floor(actorFrame(a,state.frame)),mesh:a.character?.mesh,
+      pmx:a.character?.asset?.kind==='pmx',visible:sceneActorVisible(a.sceneTrack,sourceStart(state.meta)+state.frame)
+    }))}));
+  }
+  function updateFace30(){
+    if(!state.meta||!actors.length)return;
+    for(const a of actors){
+      if(!a.character)continue;
+      const f=actorFrame(a,state.visualFrame>=0?state.visualFrame:state.frame);
+      applyFace30(a.character.mesh,faceData30(a.id),f);
+    }
+    syncFaceFrame30();
+    renderer.shadowMap.needsUpdate=true;invalidate();
+  }
+  window.addEventListener('flowhmr:face30',updateFace30);
+  window.addEventListener('flowhmr:characterchange',updateFace30);
+  function syncEyeFrame29(){
+    if(!actors.some(a=>eyeSlot29(a.id).track)||!state.meta||state.frame<0)return;
+    window.dispatchEvent(new CustomEvent("flowhmr:eye-frame29",{detail:actors.map(actor=>({
+      id:actor.id,frame:Math.floor(actorFrame(actor,state.frame))
+    }))}));
+  }
+  function syncEyeModel29(){
+    if(!actors.some(a=>eyeSlot29(a.id).track))return;
+    window.dispatchEvent(new CustomEvent("flowhmr:eyes29-model",{detail:actors.map(a=>({
+      id:a.id,model:!!a.character,drivers:a.character?.rig?.eyeIndices29?.length??0
+    }))}));
+  }
+  window.addEventListener("flowhmr:eyes29",()=>{
+    if(!state.meta||!actors.length)return;
+    removeTargetKeyframes();
+    syncKeyframePresentation();
+    for(const actor of actors){
+      actor.character?.rig?.resetDetailFrame?.();
+      if(state.visualFrame>=0)drawActorFrame(actor,state.visualFrame);
+    }
+    syncEyeFrame29();syncEyeModel29();
+    renderer.shadowMap.needsUpdate=true;
+    invalidate();
+  });
+  window.addEventListener("flowhmr:characterchange",syncEyeModel29);
   function setFrame(f, sourceFrame = Math.floor(f)) {
     const m = state.meta;
     if (!m || !actors.length || !Number.isFinite(f)) return;
@@ -1780,6 +2071,8 @@ export function initViewer(preview) {
     }
     if (integer !== state.frame) {
       state.frame = integer;
+      syncEyeFrame29();
+      syncFaceFrame30();
       scrub.value = integer;
     }
     if (pose === state.visualFrame) {
@@ -1813,6 +2106,7 @@ export function initViewer(preview) {
       Math.min(end, frameNumber(rate === state.meta.fps ? state.frame : state.playbackPosition));
     $("frameLabel").textContent = `${frame} / ${end}`;
     $("playhead").textContent = frame;
+    review28?.update();
     pageKeyframeViewForPlayback();
     positionKeyframePlayhead();
   }
@@ -1837,6 +2131,7 @@ export function initViewer(preview) {
       return tick;
     });
     $("timelineTicks").replaceChildren(...ticks);
+    if(ready)review28?.populate();
     if (!ready) $("frameLabel").textContent = "– / –";
     else renderFrameCounter();
   }
@@ -2285,6 +2580,32 @@ export function initViewer(preview) {
     }).observe($("timelineTrack"));
   }
 
+  const fingerPanel = mountFingers({
+    // Frame fields are 1-based in the panel. The rig and exporter use actor-local frame indices.
+    entry() {
+      const actor = state.meta && activeTargetActor();
+      const entry = actor?.character;
+      return entry?.asset.kind === 'pmx' && entry.rig.handEdits && !entry.retargetTrial ? entry : null;
+    },
+    busy: () => keyframeBusy || targetKeyframeBusy || $("retargetDialog").open,
+    pause: () => setPlaying(false),
+    current: entry => actorFrame(entry.actor, state.frame),
+    visible: (entry,f) => sceneActorVisible(entry.actor.sceneTrack, sourceStart(entry.actor.meta)+f),
+    seek(entry, f) {
+      const n = f + sourceStart(entry.actor.meta) - sourceStart(state.meta);
+      if (n>=0 && n<state.meta.num_frames) jumpTo(n);
+    },
+    redraw(entry) {
+    if(review28?.active){review28.invalidate();syncSkeletonDisplay();}
+      if (!state.meta || state.visualFrame<0 || entry.actor.character !== entry) return;
+      entry.rig.resetDetailFrame();
+      drawActorFrame(entry.actor,state.visualFrame);
+      renderer.shadowMap.needsUpdate=true;
+      updateSourceCamera();
+      invalidate();
+    }
+  });
+
   return {
     controlPlayback(command) {
       if (!state.meta || state.frame < 0) return { error: 'No motion is loaded in this viewer.' };
@@ -2404,6 +2725,9 @@ export function initViewer(preview) {
         motion: actor.character?.motion,
         cameraStart: sourceStart(actor.meta),
         poseOffsets: actor.character?.poseOffsets,
+        face30:faceData30(actor.id),
+        eyeIndices29: actor.character?.rig?.eyeIndices29??[],
+        handEdits: actor.character?.rig?.handEdits?.slice() ?? [],
         keyframeParams: targetKeyframeCache?.actorId === actor.id ? targetKeyframeCache.params
           : actor.character?.targetKeyframeParams ?? null,
         lowerFrames: targetKeyframeCache?.actorId === actor.id ? targetKeyframeCache.lowerFrames
@@ -2432,7 +2756,7 @@ export function initViewer(preview) {
     },
     async load(jobId, groupScene = null, job = {}) {
       if (sourceView) setProjection(orbitCamera);
-      cameraData = null;
+      resetRole31();
       sourceCamera.select(jobId, job, false);
       loadController?.abort();
       bodyController?.abort();
@@ -2482,6 +2806,9 @@ export function initViewer(preview) {
       syncSkeletonDisplay();
 
       setTimeline(meta.num_frames);
+      syncEyeModel29();
+      syncFaceFrame30();
+      void review28.load();
       show("btnKeyframes", true);
       $("btnKeyframes").disabled = false;
       void loadKeyframeSummary(jobId);
@@ -2515,13 +2842,14 @@ export function initViewer(preview) {
     updateCameraStatus(job) { sourceCamera.update(job); },
     clear() {
       if (sourceView) setProjection(orbitCamera);
-      cameraData = null;
+      resetRole31();
       sourceCamera.select(null);
       loadController?.abort();
       loadController = null;
       bodyController?.abort();
       bodyController = null;
       bodySelect.disabled = false;
+      fingerPanel.close();
       state.jobId = null; state.meta = null; state.scene = null;
       removeActors();
       syncSkeletonDisplay();

@@ -185,7 +185,12 @@ export function initProgress() {
     show(node, !!batch);
   }
 
-  function renderHamer(hamer) {
+  function renderHamer(hamer, stabilizer, form) {
+    const corrected = form?.side && ["checked", "applied"].includes(form?.status);
+    const shape = () => corrected ? t("capture.natural") : "";
+    const repair = hamer?.transient_repair ?? stabilizer?.transient_repair;
+    const active = ["checked", "applied"].includes(repair?.status);
+    const label = () => [t("hamer.suppress"), t(`hamer.suppress_${stabilizer?.preset ?? "auto"}`)].join(" · ");
     const node = $("jobHamer");
     if (hamer) {
       setText(node, hamer.left || hamer.right ? () => [
@@ -193,11 +198,16 @@ export function initProgress() {
         hamer.stride > 1 ? t("progress.hamer_stride", { stride: hamer.stride }) : hamer.stride === 1 ? t("hamer.every_frame") : "",
         t("progress.hamer_hands", { left: hamer.left, right: hamer.right, frames: hamer.frames }),
         formatSeconds(hamer.seconds),
+        active ? label() : "",
+        shape(),
       ].filter(Boolean).join(" · ") : m("progress.hamer_untracked"));
       setAttr(node, "title", hamer.stride > 1
         ? m("progress.hamer_sampled", { left: hamer.sampled_left, right: hamer.sampled_right }) : "");
+    } else if (active || corrected) {
+      setText(node, () => [active ? label() : "", shape()].filter(Boolean).join(" · "));
+      setAttr(node, "title", "");
     }
-    show(node, !!hamer);
+    show(node, !!hamer || active || !!corrected);
   }
 
   function renderCorrection(correction, params) {
@@ -270,7 +280,7 @@ export function initProgress() {
       show("jobLongMotion", !!job.long_motion_frames);
       renderCamera(job.camera);
       renderBatch(job.sam_batch, job.status);
-      renderHamer(job.hamer_report);
+      renderHamer(job.hamer_report, job.hand_stabilizer, job.finger_hinges);
       renderCorrection(job.correction, job.params);
       setText($("workspaceState"), () => job.status === "running" ? `${job.progress}% · ${jobMessage(job)}`
         : job.status === "done" ? `${jobMessage(job)} · FlowHMR` : statusLabel(job.status));

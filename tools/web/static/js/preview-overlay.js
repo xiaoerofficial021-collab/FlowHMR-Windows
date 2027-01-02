@@ -1,3 +1,5 @@
+import {drawFaceMarks30} from './face-track30.js';
+import { drawDetail } from "./keypoint-overlay.js";
 // Source frames are absolute, while the two coordinate arrays are track-relative.
 const edges = [[0, 1], [0, 2], [2, 4], [1, 3], [3, 5], [0, 6], [1, 7], [6, 7],
   [6, 8], [8, 10], [7, 9], [9, 11]];
@@ -7,10 +9,15 @@ export function overlayMatches(data, video) {
     data.image_size_hw?.[1] === video.videoWidth && data.observed?.length === data.end - data.start + 1;
 }
 
-export function drawPose(ctx, layout, data, frame) {
+export function drawPose(ctx, layout, data, frame, layers, drawEyes) {
   const index = frame - data.start;
-  const observed = data.observed[index];
+  const observed = data.observed[index]?.slice();
   if (!observed?.some(Boolean)) return;
+  if (layers?.hands !== false) {
+    const left = data.details?.left?.[index]?.[0], right = data.details?.right?.[index]?.[0];
+    if (left && observed[4]) observed[4] = left;
+    if (right && observed[5]) observed[5] = right;
+  }
   const projected = data.projected?.[index];
   const [height, width] = data.image_size_hw;
   const { s, ox, oy } = layout;
@@ -58,6 +65,11 @@ export function drawPose(ctx, layout, data, frame) {
   dots(observed, 9);
   stroke("#132732", 7);
   stroke("#fff", 4);
+  drawDetail(ctx, data.details, index, Math.min(unit, .85/s), layers);
+  if(data.eyeId29 && layers?.face30!==false)
+    drawFaceMarks30(ctx,data.eyeId29,frame,Math.min(unit,1.12/s));
+  if(data.eyeId29 && layers?.eyes!==false)
+    drawEyes?.(ctx,data.eyeId29,frame,Math.min(unit,1.2/s));
   ctx.restore();
 }
 

@@ -1,3 +1,5 @@
+import { drawEyePoints29 } from './eye-track29.js';
+import { detailControls } from "./keypoint-overlay.js";
 // "Video preview" card: plays the local file before upload / the job video afterwards and
 // overlays selection boxes, measured landmarks and the paired motion on the same canvas.
 import { $, show, personColor } from "./utils.js";
@@ -10,6 +12,19 @@ export function initPreview(bus) {
   const stage = $("previewBox");
   const ctx = canvas.getContext("2d");
   const toggle = $("previewOverlays");
+  const detail = detailControls($("previewLegend"), refreshOverlay);
+  function syncEyeOverlay29(){
+    detail.layers.eyes=$('eyeOverlay29')?.checked ?? true;
+    refreshOverlay();
+  }
+  window.addEventListener('flowhmr:eye-overlay29',syncEyeOverlay29);
+  window.addEventListener('flowhmr:eyes29',syncEyeOverlay29);
+  function syncFaceOverlay30(){
+    detail.layers.face30=$('faceOverlay30')?.checked??true;
+    refreshOverlay();
+  }
+  window.addEventListener('flowhmr:face-overlay30',syncFaceOverlay30);
+  window.addEventListener('flowhmr:face30',syncFaceOverlay30);
   const preference = "flowhmr-preview-overlays";
   try { toggle.checked = localStorage.getItem(preference) !== "off"; } catch { /* session only */ }
   toggle.addEventListener("change", () => {
@@ -233,7 +248,7 @@ export function initPreview(bus) {
       const b = boxAt(locked.candidate, f);
       if (b) drawBox(L, b, "#10b981", `#${locked.index + 1} ✓`, true);
     }
-    for (const pose of poses) drawPose(ctx, L, pose, f);
+    for (const pose of poses) drawPose(ctx, L, pose, f, detail.layers, drawEyePoints29);
     if (poses.length && !video.paused && !video.requestVideoFrameCallback) refreshOverlay();
   }
 
@@ -362,6 +377,7 @@ export function initPreview(bus) {
     setTracks(items) { tracks = items; refreshOverlay(); },
     setOverlays(items) {
       overlays = items;
+      detail.sync(items);
       if (!items.length) show("previewLegend", false);
       refreshOverlay();
     },

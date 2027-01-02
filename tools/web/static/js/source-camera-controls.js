@@ -1,9 +1,10 @@
+import { syncFiles28, namesFor } from './camera28.js';
 import * as api from './api.js';
 import { cameraActive, cameraAvailable, cameraOperationMessage, cameraStatusForJob, cameraStatusMessage } from './camera-messages.js';
 import { localize, message as m, setAttr, setText } from './i18n.js';
 import { $, downloadBlob, safeStem, show } from './utils.js';
 
-export function bindSourceCamera({ showing, enter, exit, replaceCamera, exportTransform }) {
+export function bindSourceCamera({ showing, enter, exit, replaceCamera, exportTransform, prepareView }) {
   const view = $('sourceCameraView'), retry = $('sourceCameraRetry'), cancel = $('sourceCameraCancel');
   const quickView = $('sourceCameraQuickView');
   const viewButtons = [view, quickView];
@@ -20,6 +21,7 @@ export function bindSourceCamera({ showing, enter, exit, replaceCamera, exportTr
     const { status, data, opening, preparing, cancelling, exporting, previewReady, error } = current ?? {};
     const cached = !!data || cameraAvailable(status);
     const active = cameraActive(status);
+    syncFiles28(current,cached && !active);
     show(bar, !!current);
     const viewTitle = cached && !previewReady ? m('view.loading')
       : cached ? previewHint || m('camera.preview') : m('camera.none');
@@ -92,16 +94,12 @@ export function bindSourceCamera({ showing, enter, exit, replaceCamera, exportTr
     const session = current;
     if (!session || view.disabled) return;
     if (showing()) { exit(); return; }
-    if (session.data) {
-      enter();
-      void refreshCamera(session);
-      return;
-    }
     session.opening = true;
     session.error = '';
     render();
     try {
       const data = await readCamera(session);
+      if (data && current === session && session.previewReady) await prepareView?.(data, session.controller.signal);
       if (data && current === session && session.previewReady) enter();
     } catch (error) {
       if (current === session && !error.cameraStatus) session.error = error;
@@ -132,7 +130,7 @@ export function bindSourceCamera({ showing, enter, exit, replaceCamera, exportTr
   exportToggle.onclick = (event) => {
     if (exportToggle.getAttribute('aria-disabled') === 'true') event.preventDefault();
   };
-  $('sourceCameraFormats').onclick = async (event) => {
+  $('fitCamera28').onclick = $('sourceCameraFormats').onclick = async (event) => {
     const format = event.target.closest('[data-camera-format]')?.dataset.cameraFormat;
     const session = current;
     if (!format || !session || session.exporting || !cameraAvailable(session.status)) return;
@@ -142,10 +140,13 @@ export function bindSourceCamera({ showing, enter, exit, replaceCamera, exportTr
     render();
     try {
       const signal = session.controller.signal;
-      const transform = await exportTransform?.(signal);
-      const content = await api.exportCamera(session.id, format, transform, signal);
+      const fit28 = event.currentTarget===$('fitCamera28');
+      const transform = await exportTransform?.(signal,fit28);
+      if(fit28&&!transform?.pmx_frame28&&!transform?.pmx_frame31)throw new Error('请先为单人任务加载一个可用的 PMX 预览角色');
+      const naming=namesFor(session.id);
+      const content = await api.exportCamera(session.id, format, transform, signal,naming);
       if (current === session) {
-        downloadBlob(new Blob([content], { type: 'application/zip' }), `${safeStem(session.filename)}_camera_${format}.zip`);
+        downloadBlob(new Blob([content], { type: 'application/zip' }), `${naming.name}${fit28?'_角色构图':''}_${format}.zip`);
       }
     } catch (error) {
       if (current === session) session.error = error;
@@ -177,7 +178,7 @@ export function bindSourceCamera({ showing, enter, exit, replaceCamera, exportTr
     syncView,
     select(id, job = {}, previewReady = true) {
       current?.controller.abort();
-      current = id ? { id, filename: job.filename, status: cameraStatusForJob(job), previewReady,
+      current = id ? { id, files28:job.camera_files28, filename: job.filename, status: cameraStatusForJob(job), previewReady,
         controller: new AbortController() } : null;
       exportMenu.open = false;
       render();
@@ -185,6 +186,7 @@ export function bindSourceCamera({ showing, enter, exit, replaceCamera, exportTr
     update(job) {
       const session = current;
       if (!session || session.id !== job.id || session.preparing || session.opening || session.cancelling) return;
+      session.files28=job.camera_files28;
       const status = cameraStatusForJob(job);
       if (status.revision != null && status.revision !== session.status.revision) session.error = '';
       receive(session, status);

@@ -1,3 +1,4 @@
+import { namesFor } from './camera28.js';
 // Page controller: wires the cards together and polls the current job.
 import { $, show, createBus, jobLabel } from "./utils.js";
 import { appError, message as m, setText, setupLocalization } from "./i18n.js";
@@ -95,7 +96,7 @@ window.addEventListener('flowhmr:server-update', event => {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(viewer.snapshot()),
   });
 });
-const motionExport = initMotionExport(() => viewer.bodyVariant, viewer);
+const motionExport = initMotionExport(() => viewer.bodyVariant, viewer, namesFor);
 const trim = initTrim({ ...preview, seek: viewer.seekSourceFrame });
 const history = initHistory({ onOpen: (id) => openJob(id, { focus: true }), onRerun: rerun, onDeleted: clearDeletedJobs, onUpdated: syncExternalJobs });
 const runtime = initRuntimeDialog();
@@ -272,6 +273,8 @@ async function rerun(jobId, overrides = {}) {
 
 function resetJobView() {
   motionExport.clear();
+  params.setEyeJob(null);
+  params.setFaceJob(null);
   pollVersion++;
   currentJob = null;
   loadedResult = null;
@@ -305,7 +308,7 @@ function revision(job) {
     job.person_count ?? null, job.message ?? null, job.loading_models ?? null, job.scene_state ?? null,
     job.source_frames ?? null, job.stages ?? null, job.sam_batch ?? null, job.camera ?? null,
     job.camera_state ?? null, job.camera_progress ?? null, job.camera_finished ?? null,
-    job.camera_available ?? null, job.camera_revision ?? null]);
+    job.camera_available ?? null, job.camera_revision ?? null, job.camera_files28?.sha256 ?? null, job.camera_files28?.status ?? null]);
 }
 
 function syncExternalJobs(jobs, polling) {
@@ -369,6 +372,8 @@ async function poll() {
   preview.showJob(api.videoUrl(id, job.has_preview_video, job.has_annotated_video), () => jobLabel(job));
   void loadOverlay(job);
   person.update(job);
+  params.setEyeJob(job);
+  params.setFaceJob(job);
   trim.setSource(job.source_frames);
   trim.setEditable(!ACTIVE.has(job.status));
   if (paramsShownFor !== id) {
