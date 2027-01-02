@@ -168,6 +168,7 @@ class YOLOXHumanDetector:
         bbox_thr: float = 0.5,
         nms_thr: float = 0.3,
         default_to_full_image: bool = True,
+        nearby=None,
     ) -> Optional[np.ndarray]:
         h, w = img.shape[:2]
         ratio = min(self.test_size[0] / h, self.test_size[1] / w)
@@ -177,6 +178,17 @@ class YOLOXHumanDetector:
 
         with torch.no_grad():
             outputs = self.model(img_tensor)
+            if nearby is not None and det_cat_id == 0:
+                # Use the unmodified person scores before normal class-agnostic NMS.
+                # postprocess rewrites XYWH in-place, so give it a private view.
+                from .nearby_people33 import OVERLAP_NMS, MIN_BODY_SCORE
+                people = outputs[..., :6].clone()
+                people[..., 5].masked_fill_(outputs[..., 5:].argmax(-1) != 0, 0.)
+                alt = self._postprocess(people, 1, min(bbox_thr, MIN_BODY_SCORE),
+                                        OVERLAP_NMS, class_agnostic=True)[0]
+                if alt is not None and len(alt) > 1:
+                    rows = alt[:12].cpu().numpy()
+                    nearby.extend(np.column_stack((rows[:, :4] / ratio, rows[:, 4] * rows[:, 5])))
             outputs = self._postprocess(outputs, self.num_classes, bbox_thr, nms_thr, class_agnostic=True)
 
         if outputs[0] is None:
@@ -356,7 +368,13 @@ class VideoProcessor:
         )
         raw_tracks: Dict[int, Dict[str, list]] = defaultdict(lambda: defaultdict(list))
         frame_idx = start_frame
-        shot_detector = ShotDetector() if find_shots else None
+        # Additional hypotheses are local to this scan, never shared between jobs.
+        close = None
+        if (isinstance(self.detector, YOLOXHumanDetector) and not sam2_identity_objects
+                and nms_thr == .3 and bbox_thr == .4):
+            from .nearby_people33 import NearbyPeople
+            close = NearbyPeople(start_frame)
+        shot_detector = ShotDetector() if find_shots or close is not None else None
 
         cap = open_video_at_frame(video_path, start_frame, cancel_check)
         try:
@@ -379,9 +397,13 @@ class VideoProcessor:
                 if shot_detector is not None:
                     shot_detector.observe(frame_bgr)
 
+                nearby = [] if close is not None else None
                 results = self.detector.run_human_detection(
                     frame_bgr, det_cat_id=0, bbox_thr=bbox_thr, nms_thr=nms_thr, default_to_full_image=False,
+                    **({"nearby": nearby} if close is not None else {}),
                 )
+                if close is not None:
+                    close.observe(frame_bgr, results, nearby)
 
                 if results is not None and len(results) > 0:
                     if not isinstance(results, np.ndarray):
@@ -442,6 +464,10 @@ class VideoProcessor:
             ranges, _ = shot_detector.finish()
             shots = tuple((start_frame+shot["start"], start_frame+shot["end"]) for shot in ranges)
         result = TrackingResult(tracks, max(total_frames or 0, frame_idx), width, height, (start_frame, last), shots)
+        if close is not None:
+            close.resolve(result, cancel_check or (lambda: None))
+            if not find_shots:
+                result.shots = ()
         if sam2_identity_objects:
             from flowhmr.utils.track_identity import merge_result_identities
 

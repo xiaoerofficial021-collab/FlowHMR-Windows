@@ -78,6 +78,13 @@ export function initPersonSelect(bus) {
       name.append(chip, el("span", "", m("person.number", { number: i + 1 })), tag);
       text.append(name, el("span", "person-meta num",
         m("person.track_duration", { frames: c.num_frames, seconds: (c.num_frames / 30).toFixed(1), start: c.start + 1, end: c.end + 1 })));
+      if (Number.isInteger(c.duo_frame) && ["left", "right"].includes(c.duo_side)) {
+        const hint = el("span", "person-meta num");
+        const left = c.duo_side === "left";
+        hint.append(el("span", "", m("timeline.frame", { frame: c.duo_frame + 1 })),
+          " · ", left ? "← " : "→ ", el("span", "", m(left ? "pose.left" : "pose.right")));
+        text.append(hint);
+      }
       appendMergedIds(text, c);
       btn.append(text);
       const mark = el("span", "person-check");
@@ -278,8 +285,17 @@ export function initPersonSelect(bus) {
         setMode("hidden");
         bus.emit("person:candidates", { candidates: [], selected: [], previewIndex: null });
       }
-      // Offer a re-pick once the job has finished (needs a re-run of detection).
-      show("personReselect", mode === "locked" && ["done", "failed"].includes(job.status));
+      // A missed second actor never had a selection card. Reuse the same
+      // reselect action next to Rerun without activating stale single-person boxes.
+      const button = $("personReselect");
+      const ready = ["done", "failed", "cancelled"].includes(job.status);
+      if (ready && mode === "locked" && button.parentElement !== $("personCard")) {
+        $("personCard").append(button);
+      } else if (ready && mode !== "locked" && button.parentElement !== $("btnRerun").parentElement) {
+        $("btnRerun").before(button);
+      }
+      setText(button, m(mode === "locked" ? "person.reselect" : "person.reselect_hint"));
+      show(button, ready && !job.person_count && !job.person_batch && mode !== "choosing");
     },
     select: togglePerson,
     reset() {
