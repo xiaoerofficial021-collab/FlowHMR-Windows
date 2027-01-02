@@ -1,0 +1,29 @@
+Hand landmark CPU runtime for FlowHMR Detail
+Private subset for 64-bit Windows CPython 3.10. Non-official redistribution.
+Keep the complete extracted directory together. Do not run pip install on this subset.
+
+MediaPipe 0.10.21, The MediaPipe Authors
+https://pypi.org/project/mediapipe/0.10.21/
+https://github.com/google-ai-edge/mediapipe/tree/v0.10.21
+Original LICENSE, wheel metadata and notices are retained in licenses/mediapipe-0.10.21/.
+This package includes the official palm / pose detectors and hand / pose landmark full models,
+CPU graph, supporting protobuf Python modules and the original Python bindings.
+Modifications for this distribution are identified in mediapipe/__init__.py and
+mediapipe/python/solutions/__init__.py. Those initializers only import Hands.
+Unrelated tasks, drawing tools, lite models, tests and other solutions are omitted.
+The original metadata describes the full unmodified upstream distribution.
+The native bindings and model weights are unmodified.
+
+OpenCV 3.4.10 is included as opencv_world3410.dll by the MediaPipe wheel.
+https://github.com/opencv/opencv/blob/3.4.10/LICENSE
+Its original license is supplied in licenses/opencv-3.4.10/.
+It is separate from the Python cv2 module used by FlowHMR.
+
+Protocol Buffers 4.25.6, Google LLC
+https://pypi.org/project/protobuf/4.25.6/
+Original LICENSE and wheel metadata are retained in licenses/protobuf-4.25.6/.
+The google/ components are unmodified.
+
+Source wheels
+mediapipe-0.10.21-cp310-cp310-win_amd64.whl  SHA256 05cf8b57130c723f12ecb8273fea79038e86775925659cdfe61674627b9da65e
+protobuf-4.25.6-cp310-abi3-win_amd64.whl  SHA256 b8f837bfb77513fe0e2f263250f423217a173b6d85135be4d81e96a4653bcd3c
