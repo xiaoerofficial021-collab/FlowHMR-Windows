@@ -1,3 +1,4 @@
+# Modified by FlowHMR Detail 2.5 for windows-v0.5.1. See LICENSE.
 import os
 import json
 import shutil
@@ -1156,6 +1157,9 @@ class V2MInferenceEngine:
                       hamer_stride: int = 1,
                       hand_smooth_strength: float = 15.0,
                       hand_smooth_preset: str = "auto",
+                      natural_fingers: bool = True,
+                      capture_style: str = "live", capture_area=None, gesture_guard: bool = True,
+                      rom_wrist: bool = False, rom_flex: bool = False, rom_side: bool = False, rom_wide: bool = True,
                       vggt_frame_interval: int = 1,
                       static_camera: bool = False,
                       person_selector: Callable = None,
@@ -1341,7 +1345,9 @@ class V2MInferenceEngine:
             else:
                 self._activate_stage(StageName.DETECTION)
                 try:
-                    result = self.proc.detect_and_track(working_video, start_frame=start_frame, end_frame=last_requested,
+                    from flowhmr.utils.style_input28 import processor_for_style
+                    processor = processor_for_style(self.proc, capture_style, capture_area)
+                    result = processor.detect_and_track(working_video, start_frame=start_frame, end_frame=last_requested,
                                                         on_progress=on_detected, cancel_check=cancel_check,
                                                         sam2_identity_objects=sam2_identity_objects, find_shots=True)
                 finally:
@@ -1481,6 +1487,10 @@ class V2MInferenceEngine:
                 longest if longest > LONG_MOTION_EXPERIMENTAL_THRESHOLD else None))
             options = dict(seed=seed, cfg_scale=cfg_scale, smoothing_frames=smoothing_frames,
                            hamer=hamer, hamer_stride=hamer_stride, vggt_frame_interval=vggt_frame_interval,
+                           hand_smooth_strength=hand_smooth_strength, hand_smooth_preset=hand_smooth_preset,
+                           natural_fingers=natural_fingers,
+                           capture_style=capture_style, capture_area=capture_area, gesture_guard=gesture_guard,
+                           rom_wrist=rom_wrist, rom_flex=rom_flex, rom_side=rom_side, rom_wide=rom_wide,
                            static_camera=static_camera, sam_chunk_size=sam_chunk_size,
                            sam_hand_stride=sam_hand_stride, cancel_check=cancel_check)
             shots = track_shots(shot_ranges, s, e) or [dict(id=0,start=0,end=e-s+1)]
@@ -1493,6 +1503,9 @@ class V2MInferenceEngine:
                 notify=lambda index, count: _pcb(StageName.GENERATION, (index-1)*90/count,
                                                  f"正在独立生成片段 {index}/{count}"))
             observed, usable = observed_motion_frames(detected_frames, s, e-s+1)
+            if natural_fingers and (not hamer or rom_side or rom_flex):
+                _details(finger_hinges=dict(version="2.7", status="checked", fragments=True,
+                                           side=bool(not hamer or rom_side), flex=bool(not hamer or rom_flex)))
             _details(fragment_stitching=report, shot_linking_report=dict(
                 tracks=[{**shot,"start":s+shot["start"],"end":s+shot["end"]} for shot in shots],
                 direct_pose_frames=int(observed.sum()),
@@ -1519,7 +1532,34 @@ class V2MInferenceEngine:
                     or shared_camera['pose_support'].shape != (t_track,)):
                 raise ValueError('片段范围与共用相机输入不一致。')
             shot_ranges = shared_camera['shot_ranges']
+        from importlib.util import find_spec
+        has_hands = find_spec("flowhmr.utils.hand_stability") is not None
+        map28 = None
+        if (find_spec("flowhmr.multishot.shot_map28") is not None and
+                (Path(output_dir)/"input/input_30fps.mp4").resolve() == Path(working_video).resolve()):
+            from flowhmr.multishot import shot_map28
+            try:
+                map28 = shot_map28.cached(output_dir,s,t_track,cancel_check or (lambda:None))
+            except (OSError, ValueError) as exc:
+                print(f"  [motion-2.8] 切镜分析不可用 {exc}",flush=True)
+        if map28 is not None and capture_style != "live" and shared_camera is None:
+            boundaries = {s,e+1}
+            if shot_ranges is not None:
+                boundaries.update(int(x) for x in np.asarray(shot_ranges).ravel() if s<x<=e)
+            for x in map28["cuts"][1:-1]:
+                point=int(x)+s
+                if min(abs(point-p) for p in boundaries)>=10:
+                    boundaries.add(point)
+            if len(boundaries)>2:
+                ordered=sorted(boundaries)
+                shot_ranges=np.asarray(list(zip(ordered,ordered[1:])),dtype=np.int64)
         shots = track_shots(shot_ranges, s, e)
+        bounds28 = {0,t_track}
+        bounds28.update(seg["start"] for seg in shots)
+        if map28 is not None:
+            bounds28.update(map28["cuts"].tolist())
+            for left,right in shot_map28.intervals(map28["blank"]):bounds28.update((left,right))
+        hand_blocks28 = list(zip(sorted(bounds28),sorted(bounds28)[1:]))
         can_observe = getattr(self.sam_extractor, "estimator", None) is not None
         edited_track = len(shots) > 1 and can_observe
         require_observations = edited_track or shared_camera is not None or (static_camera and can_observe)
@@ -1935,6 +1975,15 @@ class V2MInferenceEngine:
                 _details(jump_recovery=correction)
                 print(f"  [jump] recovered missing height up to {lift.max():.3f} m")
 
+        # Refine only a continuous single-camera track with validated SAM observations.
+        if (static_camera and record_observations and body_observations is not None
+                and not edited_track and shared_camera is None and T >= 9):
+            from flowhmr.utils.foot_signal import refine_feet
+            output = refine_feet(output, self.body_model, points, camera_result.K, observed,
+                                 (video_meta.height, video_meta.width))
+        else:
+            print("  [foot-signal] 当前片段不适用固定机位脚踝修正，保留原估计", flush=True)
+
         origin_output = {k: v.clone() if isinstance(v, Tensor) else v
                         for k, v in output.items()}
         with torch.no_grad():
@@ -1953,6 +2002,37 @@ class V2MInferenceEngine:
 
         if support is not None:
             origin_output = place_support(origin_output, support)
+
+        def _shape_fingers(data):
+            if not has_hands:
+                return data
+            from flowhmr.utils.finger_hinges import constrain_fingers
+            result, report = constrain_fingers(
+                data, self.body_model, enabled=natural_fingers,
+                side=rom_side if hamer else True, flex=rom_flex if hamer else True,
+                # Include short interpolated gaps. Mixing corrected and raw
+                # joint frames would introduce a one-frame lateral snap.
+                wide=rom_wide if hamer else True, visible=usable if record_observations else None)
+            _details(finger_hinges=report)
+            print(f"  [finger-hinges] {report}", flush=True)
+            return result
+
+        def _guard_native(data):
+            if not has_hands:
+                return data
+            from flowhmr.utils.hand_stability import repair_native
+            result, repair = repair_native(
+                data, hand_smooth_strength, hand_smooth_preset,
+                ranges=hand_blocks28,
+                visible=observed if record_observations else None)
+            _details(hand_stabilizer={"status": repair["status"], "strength": hand_smooth_strength,
+                                      "preset": hand_smooth_preset, "method": "native",
+                                      "frames": T, "transient_repair": repair})
+            print(f"  [hand-repair] native {repair}", flush=True)
+            return result
+
+        if not hamer and self.postprocess is None:
+            origin_output = _shape_fingers(_guard_native(origin_output))
         save_fbx(origin_output, length=T, output_path=origin_fbx_path,
                  save_npz=True, export_mesh=True, smpl_model_path=self.smpl_model_path,
                  body_reference=self.body_reference)
@@ -1966,47 +2046,68 @@ class V2MInferenceEngine:
                 final_output = place_support(final_output, support)
         if hamer:
             _pcb(StageName.GENERATION, 100, "动作生成完成")
-            _pcb(StageName.HAMER, 0, "正在筛选手部关键帧")
+            _pcb(StageName.HAMER, 0, "正在准备手部精修")
 
             def _hamer_progress(current, total, message):
                 if current == total:
-                    message = f"正在整理手指精修结果 · {total} / {total} 帧"
+                    message = f"正在整理手部精修结果 · {total} / {total} 帧"
                 _pcb(StageName.HAMER, min(99, 100 * current // total), message)
 
-            from flowhmr.utils.runtime_hand_stabilizer import (
-                masked_hand_boxes, select_hamer_mask, stabilize_final_fingers)
-            if hand_smooth_strength > 0:
-                infer_mask, mask_report = select_hamer_mask(
-                    final_output, hand_boxes_path, self.smpl_mesh,
-                    preset=hand_smooth_preset)
-                _details(hand_skip_report=mask_report)
-                import tempfile
-                masked_file = tempfile.NamedTemporaryFile(
-                    suffix=".npy", prefix="hamer-boxes-", dir=sub_dir, delete=False)
-                masked_file.close()
-                masked_path = Path(masked_file.name)
-                np.save(masked_path, masked_hand_boxes(hand_boxes_path, infer_mask))
-                try:
-                    final_output, report, sparse = refine_fingers(
-                        working_video, masked_path, s, final_output, device=self.device,
-                        stride=hamer_stride, cancel_check=cancel_check, on_progress=_hamer_progress,
-                    )
-                finally:
-                    masked_path.unlink(missing_ok=True)
-                final_output, stabilizer_report = stabilize_final_fingers(
-                    final_output, hand_boxes_path, self.smpl_mesh,
-                    strength=hand_smooth_strength, preset=hand_smooth_preset,
-                    infer_mask=infer_mask, sparse=sparse)
-            else:
+            if has_hands:
+                # One confidence-aware pass. Sampling stride is still controlled by the user.
                 final_output, report, sparse = refine_fingers(
                     working_video, hand_boxes_path, s, final_output, device=self.device,
                     stride=hamer_stride, cancel_check=cancel_check, on_progress=_hamer_progress,
+                    detail_strength=hand_smooth_strength, detail_preset=hand_smooth_preset,
+                    body_model=self.body_model, rom_wrist=rom_wrist,
+                    rom_flex=rom_flex, rom_side=rom_side, rom_wide=rom_wide,
+                    ranges=hand_blocks28, gesture_guard=gesture_guard,
+                    visible=observed if record_observations else None,
+                    evidence=(points,camera_result.K) if record_observations and body_observations is not None else None,
                 )
-                stabilizer_report = {"status": "off", "strength": 0.0,
-                                     "preset": hand_smooth_preset}
+                stabilizer_report = {"status": "applied" if hand_smooth_strength else "off",
+                                     "strength": hand_smooth_strength, "preset": hand_smooth_preset,
+                                     "method": "detail", "frames": T,
+                                     "transient_repair": report.get("transient_repair")}
+                del sparse
+            else:
+                from flowhmr.utils.runtime_hand_stabilizer import (
+                    masked_hand_boxes, select_hamer_mask, stabilize_final_fingers)
+                if hand_smooth_strength > 0:
+                    infer_mask, mask_report = select_hamer_mask(
+                        final_output, hand_boxes_path, self.smpl_mesh,
+                        preset=hand_smooth_preset)
+                    _details(hand_skip_report=mask_report)
+                    import tempfile
+                    masked_file = tempfile.NamedTemporaryFile(
+                        suffix=".npy", prefix="hamer-boxes-", dir=sub_dir, delete=False)
+                    masked_file.close()
+                    masked_path = Path(masked_file.name)
+                    np.save(masked_path, masked_hand_boxes(hand_boxes_path, infer_mask))
+                    try:
+                        final_output, report, sparse = refine_fingers(
+                            working_video, masked_path, s, final_output, device=self.device,
+                            stride=hamer_stride, cancel_check=cancel_check, on_progress=_hamer_progress,
+                        )
+                    finally:
+                        masked_path.unlink(missing_ok=True)
+                    final_output, stabilizer_report = stabilize_final_fingers(
+                        final_output, hand_boxes_path, self.smpl_mesh,
+                        strength=hand_smooth_strength, preset=hand_smooth_preset,
+                        infer_mask=infer_mask, sparse=sparse)
+                else:
+                    final_output, report, sparse = refine_fingers(
+                        working_video, hand_boxes_path, s, final_output, device=self.device,
+                        stride=hamer_stride, cancel_check=cancel_check, on_progress=_hamer_progress,
+                    )
+                    stabilizer_report = {"status": "off", "strength": 0.0,
+                                         "preset": hand_smooth_preset}
             _details(hamer_report=report, hand_stabilizer=stabilizer_report)
             _pcb(StageName.HAMER, 99, "正在保存手指精修结果")
+        elif self.postprocess is not None:
+            final_output = _guard_native(final_output)
         if self.postprocess is not None or hamer:
+            final_output = _shape_fingers(final_output)
             save_fbx(final_output, length=T, output_path=final_fbx_path,
                      save_npz=True, export_mesh=True, smpl_model_path=self.smpl_model_path,
                      body_reference=self.body_reference)

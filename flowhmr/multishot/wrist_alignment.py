@@ -394,7 +394,7 @@ def correct_wrists(poses, joints, absolute, parents, points, original_K, camera,
     return output,adjusted,source_error,final_error
 
 
-def refine_linked_motion(directory, result, job, engine, *, check, notify):
+def refine_linked_motion(directory, result, job, engine, *, check, notify, proposal28=None):
     """Refine the final generated arms with the existing shot and SAM observations."""
     from pathlib import Path
     from .background_camera import complete_cutaway_cameras
@@ -415,6 +415,12 @@ def refine_linked_motion(directory, result, job, engine, *, check, notify):
         boxes = bbox['bbox']
         detected = bbox['observed_frames']
         shots = track_shots(bbox.get('shot_ranges'), first, last)
+    if proposal28 is not None:
+        # Generation may have found additional fades after detection. Require a
+        # matching independently identified camera packet before using that split.
+        with np.load(task / f'input_{camera_name}_camera.npz', allow_pickle=False) as stage2:
+            if 'shot_ranges' in stage2:
+                shots=track_shots(stage2['shot_ranges'],first,last)
     if len(shots) < 2:
         return None
     with np.load(task / f'input_{camera_name}_camera.npz', allow_pickle=False) as raw:
@@ -437,7 +443,11 @@ def refine_linked_motion(directory, result, job, engine, *, check, notify):
     folder.mkdir(exist_ok=True)
     device = engine.device if engine.device.type != 'xpu' else 'cpu'
     video = task / 'input_30fps.mp4'
-    detected_shots, textured = camera_shots(video, first, len(joints), check)
+    if proposal28 is not None:
+        from .shot_map28 import recovery_shots
+        detected_shots, textured = recovery_shots(directory,video,first,len(joints),check)
+    else:
+        detected_shots, textured = camera_shots(video, first, len(joints), check)
     if shots != detected_shots:
         from .runtime import registered_shot_inputs
 
@@ -474,6 +484,10 @@ def refine_linked_motion(directory, result, job, engine, *, check, notify):
     if not mask.any():
         return dict(status='no_supported_correction', adjusted_frames=[0, 0])
     check()
+    if proposal28 is not None:
+        proposal28.update(corrected=corrected,reference=joints[:,18:22].copy(),mask=mask)
+        return dict(status='proposed', adjusted_frames=mask.sum(axis=0).tolist(),
+                    before_median_px=float(np.median(before[mask])), after_median_px=float(np.median(after[mask])))
     save_composed_motion({**motion, 'poses': corrected}, result, engine.smpl_model_path)
     # The camera fit uses the original arm positions.
     save_npz(task / 'camera_arm_reference.npz', joints=joints[:, 18:22],

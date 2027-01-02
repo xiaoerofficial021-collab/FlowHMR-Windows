@@ -32,6 +32,7 @@ from contextlib import closing, contextmanager, nullcontext
 from functools import wraps
 from importlib.util import find_spec
 from pathlib import Path
+from importlib.util import find_spec
 from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
@@ -402,13 +403,15 @@ DEFAULT_PARAMS = {
     "correction_floor_m": None, "correction_preset": "strong",
     "sole_fit": True, "sole_fit_strength": SOLE_FIT_REFERENCE_STRENGTH,
     "smoothing_frames": 0.12, "hamer": False, "hamer_stride": 1,  # 0.04 on the 0–1 slider
+    "rom_wrist": True, "rom_flex": True, "rom_side": True, "rom_wide": True,
     "hand_smooth_strength": 15.0, "hand_smooth_preset": "auto",
     "torso_opt": False, "crossing_opt": False,
 }
 
 
 def default_params():
-    return {**DEFAULT_PARAMS, "postprocess": DEFAULT_PARAMS["postprocess"] and native_correction_available()}
+    return {**DEFAULT_PARAMS, "contact32": False, "image_fit31": True,
+            "postprocess": DEFAULT_PARAMS["postprocess"] and native_correction_available()}
 
 
 def _to_bool(value, default):
@@ -417,6 +420,37 @@ def _to_bool(value, default):
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in ("1", "true", "on", "yes")
+
+
+def _has_motion_review():
+    return all(find_spec(name) is not None for name in (
+        "flowhmr.multishot.shot_map28", "flowhmr.utils.motion_detail28",
+        "flowhmr.utils.arm_anchor31", "flowhmr.utils.contact32",
+    ))
+
+
+def _hand_detail_flags(settings):
+    """Convert saved preferences to options active for this run."""
+    active = _to_bool(settings.get("hamer"), False)
+    return {key: active and _to_bool(settings.get(key), True)
+            for key in ("rom_wrist", "rom_flex", "rom_side", "rom_wide")}
+
+
+def _hand_detail_kwargs(process, settings):
+    """Pass named switches without breaking a still-running pre-patch engine."""
+    import inspect
+    flags = _hand_detail_flags(settings)
+    flags["natural_fingers"] = _to_bool(settings.get("natural_fingers"), True)
+    flags.update(capture_style=settings.get("capture_style","live"),capture_area=settings.get("capture_area"),
+                 gesture_guard=bool(settings.get("gesture_guard",True)))
+    try:
+        args = inspect.signature(process).parameters
+    except (ValueError, TypeError):
+        return {}
+    if any(arg.kind == inspect.Parameter.VAR_KEYWORD for arg in args.values()):
+        return flags
+    return {key: value for key, value in flags.items()
+            if key in args and args[key].kind != inspect.Parameter.POSITIONAL_ONLY}
 
 
 def _read_sole_fit_strength(settings):
@@ -509,6 +543,21 @@ def parse_params(src, base=None):
     if hand_smooth_preset not in ("auto", "off", "standard", "strong"):
         raise UserMessage("遮挡与颤动抑制须选择自动、关闭、标准或强力。", "param_hand_smooth_preset")
 
+    hamer = _to_bool(src.get("hamer"), base["hamer"])
+    from flowhmr.utils.style_input28 import area, MODES
+    capture_style = src.get("capture_style", base.get("capture_style","live"))
+    if not isinstance(capture_style, str) or capture_style not in MODES:
+        raise UserMessage("未知的视频类型", "capture_style28")
+    try:
+        capture_area = area(src.get("capture_area", base.get("capture_area"))) if capture_style != "live" else None
+        camera_name28 = (camera_files28.stem(src.get("camera_name28", base.get("camera_name28")) or "camera")
+                         if camera_files28 is not None else "camera")
+    except ValueError as exc:
+        raise UserMessage(str(exc), "capture_options28") from None
+    extra28 = {key: _to_bool(src.get(key),base.get(key,key not in ("auto_camera_export","contact32")))
+               for key in ("gesture_guard","finger_art","wrist_balance","head_balance","image_fit31","contact32","auto_camera_export")}
+    detail = {key: _to_bool(src.get(key), base[key]) for key in ("rom_wrist", "rom_flex", "rom_side", "rom_wide")}
+    detail["hamer"] = hamer
     vggt_interval = number("vggt_interval", int, 0, 120)
     return {
         "seed": number("seed", int, 0, 2 ** 31 - 1),
@@ -518,7 +567,11 @@ def parse_params(src, base=None):
         "auto_frames": _to_bool(src.get("auto_frames"), base["auto_frames"]),
         "start_frame": start, "end_frame": end,
         "smoothing_frames": smoothing,
-        "hamer": _to_bool(src.get("hamer"), base["hamer"]),
+        "hamer": hamer,
+        **_hand_detail_flags(detail),
+        "natural_fingers": _to_bool(src.get("natural_fingers"), base.get("natural_fingers", True)),
+        **extra28,
+        "capture_style": capture_style, "capture_area": capture_area, "camera_name28": camera_name28,
         "hamer_stride": hamer_stride,
         "hand_smooth_strength": hand_smooth_strength,
         "hand_smooth_preset": hand_smooth_preset,
@@ -610,7 +663,7 @@ def _legacy_job(job_id, directory):
                "start": created if done else None, "end": created if done else None}
               for i, (name, label, detail) in enumerate(STAGES)]
     return {
-        "id": job_id, "filename": f"Recovered run {job_id}", "params": default_params(),
+        "id": job_id, "filename": f"Recovered run {job_id}", "params": {**default_params(),"contact32":False,"image_fit31":False,"hamer":False},
         "recovered": True,
         "ext": os.path.splitext(input_name)[1], "status": status,
         "message": "Done" if done else "Recovered from an earlier session; detailed progress is unavailable.",
@@ -762,6 +815,7 @@ def worker_loop():
             try:
                 if job_id[0] == 'camera':
                     CAMERA_TASKS.run(job_id[1])
+                    _save_camera28(job_id[1])
                 else:
                     _assemble_scene(job_id[1], automatic=False)
             finally:
@@ -1064,6 +1118,7 @@ def _assemble_scene(batch, *, automatic):
         scene = build_group_scene(Path(job_dir(batch)) / "scene", done, INSPECTION, acquire_sam, device,
                                   check=check, notify=notify, release_camera=ENGINE._release_camera_cuda if ENGINE is not None else nullcontext)
         update_job(batch, scene=scene, scene_state="ready", scene_error=None, scene_finished=time.time())
+        _queue_camera28(batch)
         print(f"  [scene] {batch}: {len(scene['people'])} aligned people, source frames {scene['track_start'] + 1}–{scene['track_end'] + 1}", flush=True)
     except JobCancelled:
         update_job(batch, scene_state="cancelled")
@@ -1108,6 +1163,9 @@ def run_torso_optimization(job_id, engine, params, sub_dir, result, standard_mot
             max_frames=None if params["auto_frames"] else params["max_frames"],
             start_frame=params["start_frame"], end_frame=params["end_frame"],
             smoothing_frames=params["smoothing_frames"], hamer=False, hamer_stride=1,
+            natural_fingers=False,  # torso-only pass, final fingers come from the first motion
+            capture_style=params.get("capture_style","live"), capture_area=params.get("capture_area"),
+            gesture_guard=False,
             vggt_frame_interval=params["vggt_interval"],
             static_camera=params.get("static_camera", False),
             sam_chunk_size=params.get("sam_chunk_size", DEFAULT_PARAMS["sam_chunk_size"]),
@@ -1198,8 +1256,12 @@ def _run_crossing_optimization(job_id, engine, on_progress):
         if _crossing_inputs_ready(target, canonical):
             update_job(job_id, crossing_opt_used=True, crossing_opt_reason="cached")
             return True
+        scan_params = get_job(job_id)["params"]
+        from flowhmr.utils.style_input28 import processor_for_style
+        processor = processor_for_style(engine.proc, scan_params.get("capture_style", "live"),
+                                        scan_params.get("capture_area"))
         summary = prepare_crossing_inputs(
-            engine.proc, canonical, target, device=str(engine.device),
+            processor, canonical, target, device=str(engine.device),
             progress=lambda fraction, message: on_progress(
                 StageName.DETECTION, 5 + int(fraction * 53), message),
             cancel_check=lambda: _raise_if_cancelled(job_id))
@@ -1358,6 +1420,7 @@ def run_job(job_id):
         hamer_stride=params["hamer_stride"],
         hand_smooth_strength=params["hand_smooth_strength"],
         hand_smooth_preset=params["hand_smooth_preset"],
+        **_hand_detail_kwargs(engine.process_video, params),
         vggt_frame_interval=params["vggt_interval"],
         static_camera=params.get("static_camera", False),
         sam_chunk_size=params.get("sam_chunk_size", DEFAULT_PARAMS["sam_chunk_size"]),
@@ -1388,12 +1451,16 @@ def run_job(job_id):
         _raise_if_cancelled(job_id)
 
     motion_job = get_job(job_id)
+    wrist_alignment = None
+    arm28 = {} if (_has_motion_review() and params.get("capture_style", "live") != "live"
+                   and params.get("wrist_balance", True)) else None
     if motion_job.get("shot_linking_report") and not motion_job.get("fragment_stitching"):
         from flowhmr.multishot.wrist_alignment import refine_linked_motion
 
         update_job(job_id, message="正在按原片对齐跨镜头手腕")
         try:
             wrist_alignment = refine_linked_motion(job_dir(job_id), result, motion_job, engine,
+                proposal28=arm28,
                 check=lambda: _raise_if_cancelled(job_id), notify=lambda msg, _: update_job(job_id, message=msg))
         except (OSError, ValueError, KeyError, BadZipFile, np.linalg.LinAlgError) as exc:
             # Optional image observations must not block completed motion.
@@ -1401,6 +1468,23 @@ def run_job(job_id):
             wrist_alignment = dict(status="unavailable", reason=str(exc))
         if wrist_alignment is not None:
             update_job(job_id, wrist_alignment=wrist_alignment)
+        _raise_if_cancelled(job_id)
+
+    if _has_motion_review():
+        update_job(job_id, message="正在核对手势、头颈和切镜")
+        try:
+            from flowhmr.utils.motion_review28 import finish
+            details28 = finish(job_dir(job_id), result, engine.smpl_model_path, params,
+                               lambda: _raise_if_cancelled(job_id), arm28=arm28)
+            update_job(job_id, motion_detail28=details28)
+            if arm28 and arm28.get('mask') is not None and wrist_alignment and wrist_alignment.get('status')=='proposed':
+                update_job(job_id, wrist_alignment={**wrist_alignment,'status':'applied'})
+            print(f"  [motion-2.8] {details28}",flush=True)
+        except JobCancelled:
+            raise
+        except Exception as exc:
+            traceback.print_exc()
+            update_job(job_id, motion_detail28={"status":"unavailable","reason":str(exc)[:200]})
         _raise_if_cancelled(job_id)
 
     update_job(job_id, message="Building 3D mesh")
@@ -1468,6 +1552,9 @@ def run_job(job_id):
                    keyframes=keyframes, keyframes_error=keyframes_error,
                    has_keyframes=bool(keyframes))
         _persist_job_locked(job)
+
+    if not job.get("person_batch"):
+        _queue_camera28(job_id)
 
 
 # --------------------------------------------------------------------------- person thumbnails
@@ -2228,6 +2315,9 @@ def api_rerun(job_id):
     bbox_name = f"{SUB}_bbox.npz"
     reselect = _to_bool(body.get("reselect_person"), False)
     legacy_join = False
+    # Cropping can change which person a previously selected index refers to.
+    reselect = (reselect or params.get("capture_style", "live") != src["params"].get("capture_style", "live")
+                or params.get("capture_area") != src["params"].get("capture_area"))
     if not reselect and src.get("track_fragments"):
         try:
             with np.load(os.path.join(src_sub, bbox_name), allow_pickle=False) as saved:
@@ -2272,9 +2362,8 @@ def api_rerun(job_id):
                     _link_or_copy(path, os.path.join(dst_sub, name))
                 else:
                     shutil.copy2(path, dst_sub)
-        # The crossing cache only depends on the working video, not on detection
-        # settings, and it is re-validated against that video before reuse.
-        if params.get("crossing_opt") and os.path.isdir(os.path.join(src_sub, "sam2_inputs")):
+        # A new style or selection must not reuse the old SAM prompts.
+        if not detection_changed and params.get("crossing_opt") and os.path.isdir(os.path.join(src_sub, "sam2_inputs")):
             _share_sam2_inputs(os.path.join(src_sub, "sam2_inputs"), os.path.join(dst_sub, "sam2_inputs"))
         person = src.get("selected_person")
         if person is not None and not reselect and os.path.isfile(os.path.join(dst_sub, f"{SUB}_bbox.npz")):
@@ -2461,7 +2550,7 @@ def api_jobs():
             "selected_person", "person_count", "person_done", "message", "loading_models", "scene_state", "source_frames", "stages",
             "sam_batch", "camera", "crossing_opt_used", "crossing_opt_reason",
             "camera_state", "camera_progress", "camera_finished",
-            "camera_available", "camera_revision")
+            "camera_available", "camera_revision", "camera_files28")
     with JOBS_LOCK:
         groups = defaultdict(list)
         for row in JOBS.values():
@@ -2619,14 +2708,15 @@ def file_stamp(path):
     return f"{stat.st_mtime_ns:x}_{stat.st_size:x}"
 
 
-def variant_preview(directory, body, reference, reference_path):
-    variant = model_path(body)
-    source = os.path.join(directory, "motion.npz")
+def variant_preview(directory, body, reference, reference_path, *, before28=False):
+    variant = reference_path if body == "source" else model_path(body)
+    source = os.path.join(directory, "motion_review/before.npz" if before28 else "motion.npz")
     mesh = os.path.join(directory, "mesh")
     with open(os.path.join(mesh, "meta.json"), encoding="utf-8") as f:
         meta = json.load(f)
     size = int(meta["num_frames"]) * int(meta["num_vertices"]) * 6
     name = f"vertices_v2_{reference}_{body}_{file_stamp(source)}_{file_stamp(reference_path)}_{file_stamp(variant)}.bin"
+    if before28: name="review28_"+name
     output = os.path.join(mesh, name)
     with BODY_PREVIEW_LOCK:
         if os.path.isfile(output) and os.path.getsize(output) == size:
@@ -2634,7 +2724,7 @@ def variant_preview(directory, body, reference, reference_path):
         part = output + ".part"
         try:
             with open(part, "wb") as f:
-                write_preview_vertices(source, variant, f, reference_path=reference_path)
+                write_preview_vertices(source, None if body in (reference,"source") else variant, f, reference_path=reference_path)
             if os.path.getsize(part) != size:
                 raise ValueError("体型预览的帧数与动作不一致。")
             os.replace(part, output)
@@ -3128,6 +3218,32 @@ def api_skeleton(job_id):
     return response
 
 
+@app.get("/api/jobs/<job_id>/motion-review28")
+def motion_review28(job_id):
+    job = get_job(job_id)
+    path = Path(job_dir(job_id)) / "motion_review/review.json"
+    if job["status"] != "done" or not path.exists():
+        return jsonify(markers=[], comparison=None, reason=(job.get("motion_detail28") or {}).get("reason"))
+    return send_file(path, mimetype="application/json", max_age=0)
+
+
+@app.get("/api/jobs/<job_id>/guide31")
+def api_guide31(job_id):
+    job = get_job(job_id)
+    if not _has_motion_review():
+        return "", 204
+    from flowhmr.utils.guide31 import packet
+    try:
+        payload = packet(job_dir(job_id), job)
+    except (OSError, ValueError, KeyError, TypeError, BadZipFile, IndexError,
+            EOFError, ArithmeticError, np.linalg.LinAlgError) as exc:
+        app.logger.warning("Skipped optional image guidance for %s: %s", job_id, exc)
+        payload = None
+    if not payload:
+        return "", 204
+    return app.response_class(payload, mimetype="application/octet-stream", headers={"Cache-Control":"no-store"})
+
+
 @app.get("/api/jobs/<job_id>/pmx-motion")
 def api_pmx_motion(job_id):
     job = get_job(job_id)
@@ -3147,12 +3263,21 @@ def api_pmx_motion(job_id):
         joint_path, info = INSPECTION.load(directory, body_reference=reference)
         floor = (job.get("correction") or {}).get("floor_m", info["ground"]["height_m"])
         stream, meta = pmx_motion(directory, reference_path, joint_path, info, floor)
+        if request.args.get("review") == "before" and _has_motion_review():
+            from flowhmr.utils.motion_review28 import compare_stream
+            stream = compare_stream(directory, stream, meta)
     except (OSError, ValueError, KeyError, TypeError, BadZipFile) as exc:
         app.logger.warning("Could not read the PMX source motion for %s: %s", job_id, exc)
         return api_error("pmx_motion", "无法读取此任务的角色预览动作。", 422)
     response = app.response_class(stream, mimetype="application/octet-stream")
     response.headers["X-FlowHMR-PMX-Motion"] = json.dumps(
-        {**meta, "vrmNeckPitch": VRM_NECK_PITCH}, separators=(",", ":"), allow_nan=False)
+        {**meta, "vrmNeckPitch": VRM_NECK_PITCH,
+         "contact32": bool(job["params"].get("contact32",False)) and request.args.get("review") != "before",
+         "imageFit31": bool(job["params"].get("image_fit31")) and (request.args.get("review") != "before"
+                         or (job.get("motion_detail28") or {}).get("comparison")=="before_contact32"),
+         "pairFit31": bool(job["params"].get("finger_art",True) and job["params"].get("hamer")),
+         "naturalFingers": bool((job.get("finger_hinges") or {}).get("side") and
+                                job["finger_hinges"].get("status") in ("checked", "applied"))}, separators=(",", ":"), allow_nan=False)
     return response
 
 
@@ -3420,7 +3545,8 @@ def api_result(job_id, kind):
     path = os.path.join(directory, rel)
     reference = job_body_reference(job)
     body = request.args.get("body", "source")
-    if kind == "vertices" and body not in (reference, "source"):
+    before28 = request.args.get("review")=="before"
+    if kind == "vertices" and (before28 or body not in (reference, "source")):
         if job["status"] != "done":
             abort(404)
         try:
@@ -3429,7 +3555,7 @@ def api_result(job_id, kind):
             error = missing_body_reference(reference)
             return api_error(error.code, str(error), 409, **error.params)
         try:
-            path = variant_preview(directory, body, reference, reference_path)
+            path = variant_preview(directory, body, reference, reference_path,before28=before28)
         except FileNotFoundError:
             abort(404)
         except (ValueError, KeyError) as exc:
@@ -3533,6 +3659,41 @@ def _build_paired_camera(job_id, *, check, notify):
 
 
 CAMERA_TASKS = CameraTasks(get_job, job_dir, update_job, JOB_QUEUE.put, _build_paired_camera)
+
+if find_spec("flowhmr.multishot.camera_files28") is not None:
+    from flowhmr.multishot import camera_files28
+    camera_files28.register(app, CAMERA_TASKS, get_job, update_job, _paired_camera_joints)
+else:
+    camera_files28 = None
+
+
+def _camera_error28(job_id,exc):
+    traceback.print_exc()
+    try:
+        update_job(job_id,camera_files28={"status":"failed","reason":str(exc)[:240]})
+    except Exception:
+        traceback.print_exc()
+
+
+def _queue_camera28(job_id):
+    if camera_files28 is None:
+        return
+    try:
+        if get_job(job_id)["params"].get("auto_camera_export",False):
+            status=CAMERA_TASKS.prepare(job_id)
+            if status["camera_state"]=="ready":
+                _save_camera28(job_id)
+    except Exception as exc:
+        _camera_error28(job_id,exc)
+
+
+def _save_camera28(job_id):
+    if camera_files28 is None:
+        return
+    try:
+        camera_files28.save(job_id,CAMERA_TASKS,get_job,update_job,_paired_camera_joints,automatic=True)
+    except Exception as exc:
+        _camera_error28(job_id,exc)
 
 
 @requires_runtime

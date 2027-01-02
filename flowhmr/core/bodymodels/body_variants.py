@@ -60,7 +60,7 @@ def write_preview_vertices(motion_path, variant_path, stream, *, reference_path=
     weights = np.asarray(reference["weights"], dtype=np.float32)
     parents = np.asarray(reference["kintree_table"][0], dtype=np.int64).copy()
     parents[0] = -1
-    surface = fitted_skin(variant_path, vertices, joints, weights, reference["f"], parents)
+    surface = vertices if variant_path is None else fitted_skin(variant_path, vertices, joints, weights, reference["f"], parents)
 
     weights = torch.from_numpy(weights)
     parents = torch.from_numpy(parents)
