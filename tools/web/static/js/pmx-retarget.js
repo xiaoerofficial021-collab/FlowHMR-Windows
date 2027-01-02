@@ -1,3 +1,8 @@
+import { activeEye29, pmxEyeIndices29, eyeDriver29 } from './eye-track29.js';
+import {makeContact32} from "./pmx-contact32.js";
+import {makeArm31} from "./pmx-align31.js";
+import {makeClearance31} from "./pmx-clearance31.js";
+import {makePair31,contactWeights31} from "./pmx-pair31.js";
 import { Quaternion, Vector3 } from "three";
 import { canWriteVmdBoneName } from "./pmx-vmd.js";
 import { makeHandPairFit } from "./pmx-hand-fit.js";
@@ -572,7 +577,7 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
   }
   const shoulderAngles = (joint, angles, direction = 1) => shoulderDefaults[joint]
     ? angles.map((angle, axis) => wrapAngle(angle + direction * shoulderDefaults[joint][axis])) : angles;
-  let ikMode, tweaks;
+  let ikMode, tweaks, manualArm31=false, manualFinger31=false, arm31=null, guard32=null;
   setPoseOffsets(poseOffsets);
   const localInverse = new Quaternion();
 
@@ -696,6 +701,16 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
   }));
   const handPair = makeHandPairFit(motion, map, bindPosition, arms);
   const handCorrection = new Vector3();
+  // Both preview and VMD use the same solved pose. Old jobs and comparison
+  // mode omit the observation stream, preserving the original mapping.
+  const ctx31 = (motion.guide31 || motion.contact32 === true) && !customFit ? {motion,map,parents,bindPosition,bindRotation,worldPosition,worldRotation,
+    localRotation,handReference,manual,handEdits,order,grants,appendRotation,mesh,meshPosition,meshRotation,
+    scale,bones,sourceForBone,localWithEdit,get manualFinger31(){return manualFinger31;}} : null;
+  const contact31=ctx31 && motion.guide31 && motion.pairFit31!==false ? contactWeights31(motion) : null;
+  const pair31=contact31 ? makePair31(ctx31) : null;
+  const clearance31=contact31 ? makeClearance31(ctx31,contact31) : null;
+  arm31=ctx31 && motion.guide31 ? makeArm31(ctx31,contact31) : null;
+  guard32=ctx31 && motion.contact32 === true ? makeContact32(ctx31,contact31) : null;
   const neck = map[12], chest = map[9] >= 0 ? map[9] : map[6] >= 0 ? map[6] : map[3];
   const shoulderScale = bindPosition[map[16]].distanceTo(bindPosition[map[17]]) / source[16].distanceTo(source[17]);
   const shoulderAdjustments = [new Quaternion(), new Quaternion()];
@@ -704,6 +719,7 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
 
   const fingerContact = fingerSpread.size && pmxFingerContact(mesh, map, bindPosition, bindRotation,
     meshPosition, meshRotation, scale);
+  if(ctx31)ctx31.fingerContact31=fingerContact;
   const adaptedSpread = selectFingerSpread(motion, fingerSpread, fingerContact && ((rotations, hands) => {
     placeBones(rotations);
     return fingerContact(worldPosition, worldRotation, hands);
@@ -1163,6 +1179,8 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
   function poseForGround(frame) {
     const swing = poseBase(frame);
     if (handPair(frame, worldPosition, handCorrection)) {
+      // Relax the inferred pair spacing when the camera observed both hands.
+      if(!manualArm31 && arm31)handCorrection.multiplyScalar(1-arm31.pairEvidence[frame]);
       for (const [side, { chain }] of arms.entries()) {
         limbGoal.copy(worldPosition[chain.end]).addScaledVector(handCorrection, side === 0 ? -1 : 1);
         pointLimb(chain, limbGoal, frame);
@@ -1208,15 +1226,49 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
     return height / 16;
   }
 
+  // Eyes are an independent head-local channel. Apply once after the body
+  // solve. Refresh grants only in the changed eye branches.
+  const eyeIndices29=pmxEyeIndices29(bones,map,grants);
+  const eyeDriver=eyeDriver29(motion,eyeIndices29,originalRotation,
+    originalRest[map[16]].clone().sub(originalRest[map[17]]));
+  const eyeChain=new Set(eyeIndices29);
+  const eyeFollowers=order.filter(i=>{
+    if(!eyeChain.has(grants[i])||sourceForBone[i]>=0||eyeChain.has(i))return false;
+    eyeChain.add(i);return true;
+  });
+  function applyEyes(frame) {
+    if(!eyeDriver.sample(frame))return;
+    for (const i of eyeIndices29)eyeDriver.apply(i,localRotation[i]);
+    for (const i of eyeFollowers) {
+      const p=grants[i],append=appendRotation[i],q=localRotation[i];
+      q.multiply(inverse.copy(append).invert());
+      grantRotation.copy(grantBasis[i]).multiply(invRestLocal[p]).multiply(localRotation[p]).multiply(invGrantBasis[i]);
+      scaleRotation(append,grantRotation,bones[i].pmx.grant.ratio);
+      q.multiply(append).normalize();
+    }
+  }
+  // Sample the same post-retarget pose for contact detection and final output.
+  // Foot planting is a common translation of the arms. Sample without it to
+  // avoid evaluating root-lift windows recursively.
+  function sample32(frame,final) {
+    if(!manualArm31 && arm31)arm31.prepare(frame,f=>{poseForGround(f);applyJointEdits(f);});
+    const rootLift = final && support ? stableRootLift(frame) : 0;
+    const swing = poseForGround(frame);
+    if (final && support) plantFeet(frame, swing, rootLift);
+    applyJointEdits(frame);
+    if(!manualArm31 && arm31)arm31.apply(frame);
+    if(!manualArm31 && !manualFinger31 && pair31)pair31(frame);
+    if(!manualArm31 && clearance31)clearance31(frame);
+  }
   function evaluate(frame) {
     if (!Number.isInteger(frame) || frame < 0 || frame >= frames) return false;
     // Reject short contact-induced root pulses and blend the remaining lift.
     // Sample by frame so seeking and VMD baking produce the same pose. The
     // proportional root motion stays intact and the feet solve at the new height.
-    const rootLift = support ? stableRootLift(frame) : 0;
-    const swing = poseForGround(frame);
-    if (support) plantFeet(frame, swing, rootLift);
-    applyJointEdits(frame);
+    if(!manualArm31)guard32?.prepare(frame,sample32);
+    sample32(frame,true);
+    if(!manualArm31)guard32?.apply(frame);
+    applyEyes(frame);
     if (ikMode) placeIkControllers();
     return true;
   }
@@ -1342,6 +1394,9 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
     const track = ({ index, name }) => ({ index, name });
     const fkTracks = bones.filter((b) => isTrack(b.index)).map(track);
     const ikTracks = bones.filter(({ index }) => isTrack(index) || nativeIk.moving.has(index) || nativeIk.baked.has(index)).map(track);
+    const withEyes = ts => [...ts,...eyeIndices29.filter(i=>!ts.some(t=>t.index===i) && canWriteVmdBoneName(bones[i].name)).map(i=>track(bones[i]))];
+    const fkEyes=withEyes(fkTracks),ikEyes=withEyes(ikTracks);
+    const exportTracks=()=>activeEye29(motion)?(ikMode?ikEyes:fkEyes):(ikMode?ikTracks:fkTracks);
     const controllerTracks = bones.filter(({ index }) => nativeIk.moving.has(index)).map(({ name }) => name);
     // The native foot and toe controls stay editable. Bake unrelated chains
     // such as hair rather than relying on the receiving solver to replay them.
@@ -1384,10 +1439,10 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
       authored.premultiply(meshWorldInverse).premultiply(mesh.quaternion)
         .premultiply(placementRotation).premultiply(controllerInvParent);
     }
-    vmd = { get tracks() { return ikMode ? ikTracks : fkTracks; }, ikNames,
+    vmd = { get tracks() { return exportTracks(); }, ikNames,
       get ikEnabledNames() { return ikMode ? liveFootTracks : []; },
       get controllerTracks() { return ikMode ? controllerTracks : []; }, rootBoneIndex: root, sample(frame, qs, ts, placement) {
-      const tracks = ikMode ? ikTracks : fkTracks;
+      const tracks = exportTracks();
       const yaw = placement?.yaw ?? 0;
       const shift = placement?.offset ?? [0, 0, 0];
       if (qs?.length !== tracks.length * 4 || ts?.length !== tracks.length * 3 ||
@@ -1473,9 +1528,20 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
       const moved = new Map(Array.from(legacy.joints, ([j,q]) => [current(j),q]));
       pose.boneOffsets = flattenJointCorrections(moved, new Map(), pose.boneOffsets);
     }
+    // Never solve through a manual shoulder/arm rotation.
+    manualArm31 = [13,14,16,17,18,19,20,21].some(j=>pose.rotations?.[j]?.some(x=>Math.abs(x)>1e-6));
     const rotations = relativeRotations(pose.rotations);
     edits.set({ ...pose, rotations });
     tweaks = customJointEdits(manual ? pose.retarget ?? manual : pose.boneOffsets, (j) => !!(bones[map[j]]?.pmx.flags & 4));
+    manualArm31 ||= [13,14,16,17,18,19,20,21].some(j=>
+      (tweaks.rotation.has(j) && Math.abs(tweaks.rotation.get(j).w)<.9999999999) ||
+      (tweaks.translation.get(j)?.lengthSq()>1e-12));
+    manualFinger31 = Array.from({length:30},(_,i)=>i+22).some(j=>
+      pose.rotations?.[j]?.some(x=>Math.abs(x)>1e-6) ||
+      (tweaks.rotation.has(j) && Math.abs(tweaks.rotation.get(j).w)<.9999999999) ||
+      (tweaks.translation.get(j)?.lengthSq()>1e-12));
+    arm31?.reset();
+    guard32?.reset();
     ikMode = pose.ikMode === "ik";
     return pose;
   }
@@ -1495,7 +1561,7 @@ export function createPmxRetarget(mesh, rest, motion, { poseOffsets = null, inde
     });
     return fingerPlayback(mesh, nodes, baseline, posedFingerContact(mesh, skin, contact));
   }
-  return { apply, vmd, setPoseOffsets, editableCorrections, nativeIkAvailable: nativeIk.available, nativeControllers, mirrorRotation, matched: map.filter((i) => i >= 0).length,
+  return { apply, vmd, eyeIndices29, clearance32:guard32?.mask, contact31: pair31 && !manualArm31 ? contact31 : null, setPoseOffsets, editableCorrections, nativeIkAvailable: nativeIk.available, nativeControllers, mirrorRotation, matched: map.filter((i) => i >= 0).length,
     sourceToTarget: Array.from(map), shortThumbs, createFingerPlayback, skippedGrants, support, rootMotionScale, proportions,
     cameraRig: cameraScale && { scale: cameraScale, pelvis: skin[map[0]],
       sampledPelvis: (out) => edits.position(worldPosition[map[0]], offset, worldPosition[map[0]], out) } };

@@ -1,3 +1,4 @@
+import {decodeGuide31} from "./guide31.js";
 // Thin client for the FlowHMR demo server (tools/web/server.py).
 import { appError, localize, message, serverMessage } from "./i18n.js";
 import { cameraAvailable, cameraStatusMessage } from './camera-messages.js';
@@ -35,6 +36,9 @@ const postJson = (path, body, signal) => json(path, {
   body: JSON.stringify(body || {}), signal,
 });
 
+export const tracks28=(id,signal)=>json('/api/jobs/'+id+'/camera/tracks28',{signal,cache:'no-store'});
+export const saveTracks28=(id,values)=>postJson('/api/jobs/'+id+'/camera/tracks28',values);
+export const review28=(id,signal)=>json('/api/jobs/'+id+'/motion-review28',{signal,cache:'no-store'});
 export const getInfo = () => json("/api/info", { cache: "no-store" });
 export const getModelDownload = () => json("/api/models/download", { cache: "no-store" });
 export const startModelDownload = (group) => postJson("/api/models/download", group ? { group } : {});
@@ -57,6 +61,7 @@ export const deleteJobs = (ids) => json("/api/jobs", {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(ids ? { ids } : {}),
 });
+export const cameraRole31=(id,spec,signal)=>postJson('/api/jobs/'+id+'/camera/role31',spec,signal);
 export const getJob = (id) => json(`/api/jobs/${id}`);
 export const getReducedKeyframes = (id, signal) => json(`/api/jobs/${id}/reduced-keyframes`, {
   signal, cache: "no-store",
@@ -64,14 +69,15 @@ export const getReducedKeyframes = (id, signal) => json(`/api/jobs/${id}/reduced
 export const reduceKeyframes = (id, params = {}, signal) => postJson(`/api/jobs/${id}/reduced-keyframes`, params, signal);
 export const getMeta = (id, signal) => json(`/api/jobs/${id}/meta`, { signal });
 export const getVertices = (id, signal, body = "neutral") => request(`/api/jobs/${id}/vertices?body=${encodeURIComponent(body)}`, { signal }).then((r) => r.arrayBuffer());
+export const beforeVertices28=(id,signal,body)=>request('/api/jobs/'+id+'/vertices?review=before&body='+encodeURIComponent(body),{signal}).then(r=>r.arrayBuffer());
 export const getFaces = (id, signal) => request(`/api/jobs/${id}/faces`, { signal }).then((r) => r.arrayBuffer());
 export async function getInspection(id, signal) {
   const response = await request(`/api/jobs/${id}/skeleton`, { signal });
   const info = JSON.parse(response.headers.get("X-FlowHMR-Inspection"));
   return { ...info, joints: new Float32Array(await response.arrayBuffer()) };
 }
-export async function getCharacterMotion(id, signal) {
-  const response = await request(`/api/jobs/${id}/pmx-motion`, { signal });
+export async function getCharacterMotion(id, signal, before=false) {
+  const response = await request(`/api/jobs/${id}/pmx-motion` + (before?"?review=before":""), { signal });
   const meta = JSON.parse(response.headers.get("X-FlowHMR-PMX-Motion"));
   const data = new Float32Array(await response.arrayBuffer());
   const xyz = 52 * 3;
@@ -82,7 +88,17 @@ export async function getCharacterMotion(id, signal) {
       || data.length !== contactEnd + (meta.hasSoles ? meta.frames * 4 : 0) || meta.parents?.length !== 52) {
     throw appError("server.pmx_motion");
   }
-  return { ...meta, rest: data.subarray(0, xyz), joints: data.subarray(xyz, jointsEnd),
+  let guide31=null;
+  if(meta.imageFit31){
+    try{
+      const r=await request('/api/jobs/'+id+'/guide31',{signal,cache:"no-store"});
+      if(r.status===200)guide31=decodeGuide31(await r.arrayBuffer(),meta.frames);
+    }catch(error){
+      if(signal?.aborted || error.name==="AbortError")throw error;
+      console.warn("FlowHMR: optional image guidance unavailable",error);
+    }
+  }
+  return { ...meta, guide31, eyes29:before ? null : (await import('./eye-track29.js')).eyeSlot29(id), rest: data.subarray(0, xyz), joints: data.subarray(xyz, jointsEnd),
     quaternions: data.subarray(jointsEnd, rotationsEnd), contacts: data.subarray(rotationsEnd, contactEnd),
     soles: meta.hasSoles ? data.subarray(contactEnd) : null };
 }
@@ -141,7 +157,8 @@ export const rerunJob = (id, params) => postJson(`/api/jobs/${id}/rerun`, params
 export const cancelJob = (id) => postJson(`/api/jobs/${id}/cancel`);
 export const prepareScene = (id) => postJson(`/api/jobs/${id}/scene`);
 export const getCamera = (id, signal) => json(`/api/jobs/${id}/camera`, { signal, cache: 'no-store' });
-export const getPreviewOverlay = (id, signal) => json(`/api/jobs/${id}/preview-overlay`, { signal, cache: 'no-store' });
+export const getPreviewOverlay = (id, signal) => json(`/api/jobs/${id}/preview-overlay`, { signal, cache: 'no-store' })
+  .then(data => data ? { ...data, eyeId29: id } : null);
 export const cancelCamera = (id, signal) => postJson(`/api/jobs/${id}/camera/cancel`, {}, signal);
 export const getCameraStatus = (id, signal) => json(`/api/jobs/${id}/camera/status`, { signal, cache: 'no-store' });
 export const getCameraReport = (id) => json(`/api/jobs/${id}/camera/report`, { cache: 'no-store' });
@@ -168,9 +185,9 @@ export async function prepareCamera(id, signal, onProgress = () => {}, { force =
     status = await getCameraStatus(id, signal);
   }
 }
-export const exportCamera = (id, format, transform, signal) => request(`/api/jobs/${id}/camera/export`, {
+export const exportCamera = (id, format, transform, signal, names28=null) => request(`/api/jobs/${id}/camera/export`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-  body: JSON.stringify({ format, transform: transform ?? { scale: 1, translation: [0, 0, 0] } }),
+  body: JSON.stringify({ format, names28, transform: transform ?? { scale: 1, translation: [0, 0, 0] } }),
 }).then((response) => response.arrayBuffer());
 export const getMotionDownload = (url, signal) => request(url, { signal }).then(async (response) => ({
   bytes: new Uint8Array(await response.arrayBuffer()), type: response.headers.get('Content-Type'),

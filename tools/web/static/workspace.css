@@ -836,3 +836,103 @@ body { height: 100dvh; }
   background: #302617ed; color: #ffe0a0; font-size: 12px; line-height: 1.5;
   overflow-wrap: anywhere;
 }
+
+/* Motion review and standalone camera files, 2.8 */
+.input28 { margin: 0 0 8px; }
+.input28 > label { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:10px; }
+.input28 > label > span { margin:0; white-space:nowrap; }
+.pair28,#cameraFileRow28 { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin:5px 0; }
+#areaSurface28 { position:absolute; z-index:10; overflow:hidden; pointer-events:none; }
+#areaSurface28.selecting { cursor:crosshair; pointer-events:auto; touch-action:none; background:#62b6df14; outline:1px solid #80c4ef; outline-offset:-1px; }
+#areaBox28 { position:absolute; border:1.5px dashed #7addea; box-sizing:border-box; box-shadow:0 0 0 1px #00232c75,0 0 0 9999px #0002; pointer-events:none; }
+.refine28 { margin:7px 0; padding:7px 9px; border:1px solid var(--line); border-radius:4px; }
+.refine28 summary { color:var(--text); font-weight:600; font-size:12px; cursor:pointer; user-select:none; }
+#detailState28 { color:var(--muted); font-weight:400; font-size:11px; float:right; }
+#motionOptions28 .setting-row { margin:6px 0; min-height:20px; padding:0; }
+#motionOptions28 .setting-label { font-size:12px; }
+.name28 { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:9px; margin:6px 0; font-size:12px; color:var(--muted); }
+.name28 .input { min-width:0; width:100%; color:var(--text); }
+#cameraSummary28 { margin:0; flex:1 1 90px; font-size:11px; }
+#cameraDialog28 { margin:auto; background:var(--card); color:var(--text); padding:0; border-radius:7px; width:min(430px,95vw); box-shadow:0 10px 36px #0005; border:1px solid var(--line); }
+#cameraDialog28::backdrop { background:#0007; }
+#cameraForm28 { padding:16px; font:13px var(--font); line-height:1.6; }
+#cameraForm28 header,#cameraForm28 footer { display:flex; align-items:center; justify-content:space-between; gap:9px; }
+#cameraForm28 strong { font-size:15px; }
+#cameraForm28 .name28 { grid-template-columns:78px 1fr; }
+#cameraForm28 p { margin:10px 0; }
+#cameraForm28 footer { justify-content:flex-end; padding-top:12px; }
+#cameraForm28 button { min-height:26px; font-size:12px; cursor:pointer; }
+#cameraForm28 #download28 { border:1px solid var(--active); border-radius:4px; background:var(--active); padding:5px 13px; color:white; }
+#cameraForm28 button:disabled { opacity:.5; cursor:default; }
+#cameraViews28 { overflow:auto; max-height:38vh; }
+#cameraMessage28 { font-size:12px; padding:8px; border:1px solid var(--line); border-radius:4px; background:var(--editor-head); user-select:text; overflow-wrap:anywhere; }
+
+
+#skeletonMode28 { font:11px var(--font); padding:1px 3px; height:22px; max-width:108px; color:var(--text); background:var(--editor-head); border:1px solid var(--line); border-bottom:2px solid #e58d3d; }
+#skeletonMode28.target28 { border-bottom-color:#27bec8; }
+#skeletonMode28:disabled { opacity:.75; }
+#compareState28 { position:absolute; top:12px; left:50%; transform:translateX(-50%); z-index:7; color:#def8ff; background:#18476be8; border:1px solid #57bade; border-radius:4px; font:12px var(--font); padding:5px 10px; pointer-events:none; white-space:nowrap; }
+.reviewHead28,#reviewTools28 { display:flex; align-items:center; gap:4px; min-width:0; }
+.reviewHead28 { gap:10px; }
+#reviewTools28 select,#reviewTools28 button,#toggleBefore28 { padding:1px 5px; font:11.5px var(--font); height:23px; margin:0; border:1px solid var(--line); color:var(--text); border-radius:3px; background:var(--card); cursor:pointer; }
+#reviewTools28 button { font-size:17px; line-height:15px; padding:0 6px 2px; }
+#reviewTools28 button:hover,#toggleBefore28:hover { border-color:var(--active); }
+#toggleBefore28 { white-space:nowrap; flex-shrink:0; }
+#toggleBefore28[aria-pressed="true"] { color:white; background:#316ca2; }
+#reviewFilter28 { width:94px; }
+#markerList28 { width:115px; min-width:62px; }
+#reviewFilter28 option { background:#292d32; color:white; }
+#reviewFilter28 [value="red"] { color:#ff7775; }
+#reviewFilter28 [value="yellow"] { color:#f2cd48; }
+#reviewFilter28 [value="orange"] { color:#fb923c; }
+#reviewFilter28 [value="blue"] { color:#7bbcff; }
+#here28 { font:11px var(--font); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; border-left:3px solid transparent; padding-left:5px; }
+#here28:empty { display:none; }
+#reviewTrack28 { position:absolute; height:11px; left:12px; width:calc(100% - 24px); top:21px; z-index:8; cursor:pointer; touch-action:none; background:#20252b26; }
+.timeline-editor.channels-open #reviewTrack28 { display:none; }
+@media (max-width:1270px) {
+  .reviewHead28:has(#reviewTools28:not(.hidden)) .card-title,#here28 { display:none; }
+  #markerList28 { width:88px; }
+}
+@media (max-width:992px) {
+  .timeline-head:has(#reviewTools28:not(.hidden)) { grid-template-columns:minmax(180px,1fr) auto auto; gap:3px; padding-inline:5px; }
+  #reviewFilter28 { width:74px; }
+  #markerList28 { width:76px; }
+  .timeline-meta:has(#toggleBefore28:not(.hidden)) { display:flex; }
+  .timeline-meta:has(#toggleBefore28:not(.hidden)) .timeline-rate { display:none; }
+}
+
+/* Gaze controls */
+.eye29 { min-width:0; padding:7px 0; border-bottom:1px solid var(--line); }
+.eye29 .setting-row { margin:0; min-height:26px; padding:0; gap:9px; }
+.eye29 .setting-help { line-height:1.45; margin:2px 0 0; }
+.eye29.active29 .setting-label { color:var(--text); }
+.eye29 .eyeStatus29 { font:12px/1.5 var(--font); color:var(--text); overflow-wrap:anywhere; margin-top:5px; }
+.eye29 .issue29 { color:#eeb977; }
+.eye29 progress { display:block; width:100%; height:4px; margin-top:5px; accent-color:var(--active); }
+.eye29 .eyeScope29 { display:flex; align-items:center; min-width:0; flex-wrap:wrap; gap:5px; margin:6px 0; color:var(--muted); }
+.eye29 .eyeScope29 label { display:inline-flex; gap:3px; align-items:center; cursor:pointer; margin-left:auto; font:11px var(--font); }
+.eye29 .eyeScope29 input { accent-color:var(--active); width:12px; height:12px; margin:0; }
+.eye29 .eyeMeter29 { display:grid; place-items:center; width:40px; height:24px; background:var(--editor-head); border:1px solid var(--line); border-radius:50%; }
+.eye29 .eyeMeter29 span { width:6px; height:6px; border-radius:50%; background:#5bdac4; }
+.eye29 .eyeMeter29.inferred29 span { background:var(--muted); }
+#eyeFrame29 { color:var(--text); font-size:11px; font-variant-numeric:tabular-nums; }
+.eyeButtons29 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
+.eyeButtons29 button,#eyeRetry29 { margin:2px 0; font-size:12px; }
+#eyeExportHint29 { line-height:1.55; padding:6px 9px; margin:6px 0; color:var(--text); border-left:2px solid #57cabb; background:var(--editor-head); }
+
+/* The three switches follow the existing desktop Settings rows. */
+#faces30 { min-width:0; }
+#faces30 .facePart30 .toggle { flex:none; }
+#faces30 .facePart30 .setting-row>div { min-width:0; }
+#faces30 .setting-help { overflow-wrap:anywhere; }
+#faces30 .readout30 { color:var(--muted);font:11px/1.5 var(--font);font-variant-numeric:tabular-nums;margin:2px 0 5px; }
+#faces30 .eyeButtons29 button { min-width:0;padding-inline:4px;font-size:12px; }
+#faceInfo30 { border-bottom:1px solid var(--line); padding:6px 0; }
+#faceProgress30 { width:100%;height:4px;margin:0 0 4px;accent-color:var(--active); }
+#faces30 .faceLine30, #faceMarkRow30 { display:flex;align-items:center;gap:5px;flex-wrap:wrap; }
+#faceMarkRow30 { cursor:pointer;font:12px/1.5 var(--font);color:var(--muted); }
+#faceMarkRow30 input { margin:0;accent-color:var(--active); }
+#faceRetry30 { margin-left:auto; }
+#faceHint30 { line-height:1.5;margin:3px 0 0; }
+#faceExportHint30 { line-height:1.55;padding:6px 9px;margin:6px 0;color:var(--text);border-left:2px solid #81c6fc;background:var(--editor-head); }

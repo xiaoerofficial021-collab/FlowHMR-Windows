@@ -1,8 +1,12 @@
+import {faceData30,hasFace30,appendFace30,bindings30} from './face-track30.js';
+import { eyeSlot29,activeEye29 } from './eye-track29.js';
+// Modified by FlowHMR Detail 2.2 for windows-v0.5.1. See LICENSE.
 import { $, downloadBlob, downloadFile, el, personColor, safeStem, show } from "./utils.js";
 import { appError, message as m, setText } from "./i18n.js";
 import * as api from "./api.js";
 import { Vector3 } from 'three';
 import { animatedCameraTransform, pelvisCameraTransform } from './paired-camera.js';
+import { collectRole31 } from './role-camera31.js';
 import { scenePlacement, placementAnchors } from './frame-sample.js';
 import { cameraAvailable, cameraStatusMessage, cameraStatusForJob } from './camera-messages.js';
 import { unzipSync, zipSync } from '../vendor/three/fbx/libs/fflate.module.js';
@@ -50,7 +54,7 @@ async function exportActor(actor, optimize, signal) {
   }
 }
 
-export function initMotionExport(getBodyVariant, viewer) {
+export function initMotionExport(getBodyVariant, viewer, namesFor) {
   const dialog = $("fbxExportDialog"), button = $("dlFbx"), menu = $("menuFbx");
   const format = $("motionExportFormat"), confirm = $("fbxConfirm");
   const skin = $("fbxWithSkin"), pose = $("fbxFirstPose"), peopleField = $("fbxPeople");
@@ -59,6 +63,7 @@ export function initMotionExport(getBodyVariant, viewer) {
   const vmdTarget = $("vmdTarget"), characterOption = $("vmdTargetCharacter");
   const chooseCharacter = $("vmdChooseCharacter");
   const includeCamera = $('includeCamera');
+  $('exportName28').oninput=()=>{$('exportName28').dataset.edited='1';};
   const optimizeKeyframes = $('optimizeKeyframes');
   const formats = [...format.options];
   const currentFbxOption = formats.find(({ value }) => value === "retarget_fbx");
@@ -135,6 +140,8 @@ export function initMotionExport(getBodyVariant, viewer) {
     show('pairedCameraOptions', cameraSupported);
     includeCamera.disabled = !!pending || !result;
     if (!cameraSupported) includeCamera.checked = false;
+    show('exportNameRow28',cameraSupported && includeCamera.checked);
+    $('exportName28').disabled=!!pending;
     if (!pending) setText($('pairedCameraHint'), m(result?.cameraAvailable ? 'export.camera_ready' : 'export.camera_missing'));
     characterOption.disabled = characterOption.hidden = !roles.length;
     if (roles.length) setText(characterOption, roles.length === 1
@@ -147,13 +154,53 @@ export function initMotionExport(getBodyVariant, viewer) {
     if (currentFbx && !actor) hint = "retarget_fbx_required";
     setText($("motionExportHint"), profile === "retarget_glb" ? m("retarget.glb_hint") :
       hint ? m(`export.${hint}_hint`, { name: actor?.asset.name }) : "");
+    if (viewer.getVmdActors(selected()).some(a=>a.handEdits?.length)) {
+      const edited = profile==="vmd" && vmdTarget.value==="target";
+      setText($("motionExportHint"), edited
+        ? "已包含手指修补。修过的角色按逐帧 VMD 导出，请用同一 PMX 导入。"
+        : "此格式不含手指修补。要保留修补，请选 MMD VMD 和当前 PMX 角色。");
+      if (edited && roles.every(a=>a.handEdits?.length)) show("exportKeyframeOptions", false);
+    }
+    const faceBusy=$('faces30').getAttribute('aria-busy')==='true';
+    const faceHint=$('faceExportHint30');
+    const faceActors=result?viewer.getVmdActors(selected()).filter(a=>hasFace30(a.id)):[];
+    show(faceHint,faceBusy||!!faceActors.length);
+    if(faceBusy)faceHint.textContent='正在识别面部动作，完成后可导出带眼部或表情的 VMD。';
+    else if(faceActors.length){
+      const target=profile==='vmd'&&vmdTarget.value==='target';
+      const parts=['eyelids','expression'].filter(k=>faceActors.some(a=>faceData30(a.id)[k]));
+      const selectedParts=parts.map(k=>k==='eyelids'?'眼部动作':'表情').join('、');
+      const missing=target&&faceActors.some(a=>parts.some(k=>faceData30(a.id)[k]&&
+          (!a.asset?.mesh||!bindings30(a.asset.mesh)[k])));
+      faceHint.textContent=profile!=='vmd'?'此格式未写入面部变形。可选 MMD VMD，或在动作生成面板单独导出。':
+        missing?'部分模型缺少对应变形，当前角色仅写入可用通道。也可选通用 VMD 或单独导出。':
+        '包含'+selectedParts+'。'+(target?'按当前 PMX 的变形名称写入。':'使用常见 MMD 变形名称。');
+    }
+    const eyeActors=result?viewer.getVmdActors(selected()).filter(a=>eyeSlot29(a.id).track):[];
+    const eyeHint=$('eyeExportHint29');
+    const eyeBusy=$('eyeTracking29').getAttribute('aria-busy')==='true';
+    show(eyeHint,eyeActors.length>0||eyeBusy);
+    if(eyeBusy)eyeHint.textContent='眼球追踪正在进行。完成后可导出带视线的动作。';
+    else if(eyeActors.length) {
+      const targetEyes=profile==='vmd'&&vmdTarget.value==='target';
+      const missing=targetEyes&&eyeActors.some(a=>!a.eyeIndices29?.length);
+      eyeHint.textContent=profile==='vmd'?(missing?'部分角色缺少可用的眼骨。可选通用 VMD 或单独保存眼球 VMD。':
+        '包含眼球轨道。'+(targetEyes?'请使用同一 PMX 角色。':'通用 VMD 使用「両目」骨骼。')):
+        (useActor||profile==='retarget_glb'||metahuman)?
+          '重定向到带兼容眼骨的角色可保留视线。也可单独导出眼球 VMD 或 CSV。':
+          '此格式没有独立眼骨。请选择 MMD VMD，或在「眼球追踪」下单独导出视线。';
+    }
     setText($("exportPeopleLabel"), m(singlePerson ? "export.select_person" : "export.select_people"));
     const busy = !!pending;
     format.disabled = peopleField.disabled = vmdTarget.disabled = chooseCharacter.disabled =
       mixamoRig.disabled = openCharacters.disabled = skin.disabled = pose.disabled = busy;
-    confirm.disabled = !result || !profile || busy || (pairedExport && !includeCamera.checked) || (entries.length > 0 && !selected().length)
+    const waitForEyes=eyeBusy && (profile==="vmd" || profile==="retarget_glb" || metahuman || !!useActor);
+    confirm.disabled = !result || !profile || busy || waitForEyes || (faceBusy&&profile==="vmd") || (pairedExport && !includeCamera.checked) || (entries.length > 0 && !selected().length)
       || ((metahuman || currentFbx) && !actor);
     setText(confirm, m(busy ? "export.preparing" : "common.export"));
+  }
+  for(const name of ["flowhmr:eyes29","flowhmr:eyes29-busy","flowhmr:face30","flowhmr:face30-busy"]){
+    window.addEventListener(name,()=>{if(dialog.open)sync();});
   }
   function setPeople(scene) {
     single = false;
@@ -190,7 +237,11 @@ export function initMotionExport(getBodyVariant, viewer) {
     showError();
     vmdTarget.value = targets().length ? "target" : "generic";
     mixamoRig.value = "target";
-    if (withCamera) {
+    $('exportName28').dataset.job=result.id;
+    delete $('exportName28').dataset.edited;
+    $('exportName28').value=namesFor(result.id).name;
+    if ($('exportName28').value==='camera')$('exportName28').value=result.cameraName28;
+    if (withCamera || result.autoCamera) {
       const paired = formats.filter((option) => !option.disabled && CAMERA_FORMATS.includes(option.value));
       format.value = (paired.find((option) => option.value === preferred) ?? paired[0])?.value ?? "";
       includeCamera.checked = true;
@@ -255,7 +306,7 @@ export function initMotionExport(getBodyVariant, viewer) {
     localStorage.setItem(FORMAT_STORAGE, profile);
     const targetVmd = profile === "vmd" && vmdTarget.value === "target";
     const vmdActors = profile === "vmd" ? viewer.getVmdActors(people) : [];
-    const correctedVmd = !targetVmd && vmdActors.some((member) => member.poseOffsets);
+    const correctedVmd = !targetVmd && vmdActors.some((member) => member.poseOffsets || eyeSlot29(member.id).track || hasFace30(member.id));
     const actor = profile === "retarget_fbx" || profile === "metahuman" || (profile === "mixamo" && mixamoRig.value !== "generic")
       ? fbxActor(profile) : null;
     if ((profile === "metahuman" || profile === "retarget_fbx") && !actor) { sync(); return; }
@@ -290,13 +341,17 @@ export function initMotionExport(getBodyVariant, viewer) {
             ? Object.entries(unzipSync(motion.bytes)).map(([name, bytes]) => ({ name, bytes }))
             : [{ name: `motion.${profile === 'flowhmr' ? 'fbx' : profile}`, bytes: motion.bytes }];
         }
-        const cameraZip = new Uint8Array(await api.exportCamera(id, profile === 'flowhmr' ? 'fbx' : profile, transform, operation.signal));
+        const cameraZip = new Uint8Array(await api.exportCamera(id, profile === 'flowhmr' ? 'fbx' : profile, transform, operation.signal,namesFor(id,$('exportName28').value)));
         files.push(...Object.entries(unzipSync(cameraZip)).map(([name, bytes]) => ({ name, bytes })));
         if (pending !== operation || result?.id !== id || !dialog.open) return;
         const stem = safeStem(result.filename);
         const entries = Object.create(null);
+        const usedPaths28 = new Set();
         for (const { name, bytes } of files) {
           if (!name || /[/\\\x00-\x1f]/.test(name) || Object.hasOwn(entries, name)) throw new Error('Invalid or duplicate paired export filename');
+          const key28 = name.normalize('NFC').toUpperCase();
+          if(usedPaths28.has(key28)) throw new Error('相机和动作出现同名文件，请换一个相机名称');
+          usedPaths28.add(key28);
           entries[name] = bytes;
         }
         saveExport(new Blob([zipSync(entries, { level: 1 })], { type: 'application/zip' }), `${stem}_motion_camera.zip`);
@@ -357,6 +412,7 @@ export function initMotionExport(getBodyVariant, viewer) {
   return {
     setResult(id, job) {
       result = { id, filename: job.filename, cameraAvailable: cameraAvailable(cameraStatusForJob(job)),
+        autoCamera:!!job.params?.auto_camera_export,cameraName28:job.camera_files28?.name||job.params?.camera_name28||"camera",
       hasKeyframes: !!job.has_keyframes };
       includeCamera.checked = false;
       const availableByFormat = { vmd: !!job.has_vmd, vrma: !!job.has_vrma, npz: !!job.has_vmd };
@@ -403,6 +459,17 @@ function vmdVisibility(ranges, sourceStart, frameCount, exportStart) {
   return visible;
 }
 
+// Read the mask after sampling: the rig may fill it lazily.
+// sparsifyVmd already retains both neighbours on shoulder-to-fingertip tracks.
+function armContactFrames32(solver, frames) {
+  const pair = solver.contact31, correction = solver.clearance32;
+  if (correction?.length !== frames) return pair ?? null;
+  if (pair?.length !== frames) return correction;
+  const combined = new Float32Array(frames);
+  for (let i = 0; i < frames; i++) combined[i] = pair[i] > 0 || correction[i] > 0 ? 1 : 0;
+  return combined;
+}
+
 export async function makeVmd(actors, filename, target, signal, { withCamera = false, optimize = true } = {}) {
   if (!actors.length) throw appError("export.vmd_character_unavailable");
   const [solverModule, { encodePmxVmd, packPmxVmdZip, sparsifyVmd }] = await Promise.all([
@@ -414,11 +481,12 @@ export async function makeVmd(actors, filename, target, signal, { withCamera = f
   for (const actor of actors) {
     signal.throwIfAborted();
     const { asset } = actor;
-    const motion = actor.motion ?? await api.getCharacterMotion(actor.id, signal);
+    const original29=actor.motion ?? await api.getCharacterMotion(actor.id, signal);
+    const motion = {...original29,eyes29:{track:activeEye29(original29),revision:0}};
     const clone = target ? asset.clone() : null;
     let solver;
     try {
-      solver = target ? solverModule.createPmxRetarget(clone, asset.rest, motion, { poseOffsets: actor.poseOffsets })
+      solver = target ? solverModule.createPmxRetarget(clone, asset.rest, motion, { poseOffsets: actor.poseOffsets, handEdits: actor.handEdits })
         : solverModule.genericVmdRig(motion, actor.poseOffsets);
       const rig = solver.cameraRig;
       const sceneTrack = actor.sceneTrack ?? { yaw: actor.yaw, offset: actor.offset };
@@ -439,14 +507,21 @@ export async function makeVmd(actors, filename, target, signal, { withCamera = f
         frameCount: motion.frames, fps: actor.fps, startFrame: actor.start, sceneEndFrame: actor.sceneEnd,
         placement, visibleRanges, signal, onSample,
       });
+      if (cameraTransform && target && actors.length===1 && actor.sceneEnd==null && motion.imageFit31) {
+        const spec = await collectRole31(asset, clone, solver, motion, signal);
+        if (spec) cameraTransform.pmx_frame31 = spec;
+      }
       let encoded = bytes;
       const anchors = placementAnchors(sceneTrack, sourceStart, motion.frames);
-      if (optimize && target) {
+      if (optimize && target && !actor.handEdits?.length) {
         encoded = await sparsifyVmd(bytes, {
           anchors,
           params: actor.keyframeParams ?? TARGET_KEYFRAME_DEFAULTS,
           sourceToTarget: solver.sourceToTarget,
+          denseBones:solver.eyeIndices29??[],
+          pairedContact31: armContactFrames32(solver, motion.frames),
           trackBones: solver.vmd.tracks.map((track) => track.index),
+          footControls: solver.vmd.footControlIndices ?? [],
           boneParents: asset.rest.bones.map((bone) => bone.parent),
           rootBoneIndex: solver.vmd.rootBoneIndex,
           contacts: motion.contacts,
@@ -454,7 +529,7 @@ export async function makeVmd(actors, filename, target, signal, { withCamera = f
           unitScale: asset.rest.unitScale,
           signal,
         });
-      } else if (optimize && actor.id) {
+      } else if (!target && optimize && actor.id) {
         const source = await sourceKeyframes(actor.id, signal);
         const explicitTrackFrames = solver.vmd.tracks.map((track) => {
           if (track.index === solver.vmd.rootBoneIndex || !Number.isInteger(track.sourceJoint) || track.sourceJoint < 0) {
@@ -463,8 +538,10 @@ export async function makeVmd(actors, filename, target, signal, { withCamera = f
           return source.bone_keyframes[track.sourceJoint];
         });
         encoded = await sparsifyVmd(bytes, { params: source.params ?? TARGET_KEYFRAME_DEFAULTS,
+          denseBones:solver.eyeIndices29??[],trackBones:solver.vmd.tracks.map(t=>t.index),
           explicitTrackFrames, anchors, signal });
       }
+      encoded=appendFace30(encoded,actor.face30??faceData30(actor.id),target?clone:null,actor.start,motion.frames);
       const tag = actor.person == null ? "" : `_person${actor.person}`;
       files.push({ name: `${stem}${tag}_${target ? "pmx" : "vmd"}.vmd`, bytes: encoded });
     } finally {

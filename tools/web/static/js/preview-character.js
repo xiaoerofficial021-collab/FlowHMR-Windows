@@ -929,6 +929,14 @@ export function initPreviewCharacter(getActors, onChange, onRestoreError, onPrev
   return {
     open,
     focus,
+    async createCompare(actor,motion,signal) {
+      const {asset,libraryId,poseOffsets}=actor.character;
+      return buildEntry(actor,asset,motion,libraryId,poseOffsets,signal);
+    },
+    disposeCompare(entry) {
+      entry.mesh.removeFromParent();
+      dispose(entry);
+    },
     get focused() { return currentActor(); },
     get editingActor() { return session?.actor; },
     selectJoint(actor,joint) {

@@ -97,6 +97,7 @@
       <div class="preview-stage hidden" id="previewBox">
         <video id="previewVideo" playsinline preload="auto" tabindex="0" aria-label="原视频预览" data-i18n-label="source.preview"></video>
         <canvas id="previewCanvas"></canvas>
+        <div id="areaSurface28" class="hidden" aria-hidden="true"><div id="areaBox28" class="hidden"></div></div>
       </div>
       <div id="previewLegend" class="preview-legend hidden">
         <span data-i18n="source.observed">2D 识别</span>
@@ -153,6 +154,91 @@
       <div class="card-head"><h3 class="card-title editor-title"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12M5 2v4m6 0v4m-5 0v4"/></svg><span data-i18n="settings.properties">属性</span> <span>›</span> <span data-i18n="settings.generation">动作生成</span></h3>
         <button type="button" class="btn-secondary small" id="btnDefaults" title="将生成参数恢复为本机默认值" data-i18n-title="settings.reset_hint" data-i18n="settings.reset">恢复默认</button>
       </div>
+      <div class="input28">
+        <label class="field"><span data-i18n="capture.style">视频类型</span>
+          <select id="optStyle28" class="input" aria-label="视频类型" data-i18n-label="capture.style">
+            <option value="live" data-i18n="capture.live">真人 · 标准</option>
+            <option value="anime" data-i18n="capture.anime">动漫 · 二次元</option>
+            <option value="game" data-i18n="capture.game">游戏 · 3D 角色</option>
+          </select>
+        </label>
+        <div class="hidden" id="styleOptions28">
+          <div class="pair28"><button type="button" class="btn-secondary small" id="pickArea28" data-i18n="capture.pick">框选角色</button>
+            <button type="button" class="btn-secondary small" id="clearArea28" data-i18n="capture.clear">清除范围</button></div>
+          <div class="setting-help" id="areaText28" role="status"></div>
+        </div>
+      </div>
+      <div class="eye29" id="eye29">
+        <div class="setting-row">
+          <div>
+            <div class="setting-label" data-i18n="capture.eyes">眼球追踪</div>
+            <div class="setting-help" id="eyeHelp29" data-i18n="capture.eye_help">控制眼球上下左右转动</div>
+          </div>
+          <button id="eyeTracking29" class="toggle" type="button" role="switch" aria-label="眼球追踪" aria-checked="false"
+                  aria-describedby="eyeHelp29" title="开启后自动识别眼球转动。已完成的任务可单独补算，不改变身体动作。" data-i18n-label="capture.eyes" data-i18n-title="capture.eye_tip"><span class="toggle-knob"></span></button>
+        </div>
+        <div class="eyeStatus29 hidden" id="eyeStatus29" role="status"></div>
+        <progress class="hidden" id="eyeProgress29" max="100" aria-label="眼球追踪进度" data-i18n-label="capture.eyes_progress"></progress>
+        <button class="btn-secondary small hidden" type="button" id="eyeRetry29">重试</button>
+        <div id="eyeTools29" class="hidden">
+          <div class="eyeScope29">
+            <div class="eyeMeter29" id="eyeMeter29" aria-hidden="true"><span id="eyeDot29"></span></div>
+            <span class="num" id="eyeFrame29"></span>
+            <label title="仅标记原片上直接观察到的虹膜位置，闭眼和补帧时隐藏" data-i18n-title="capture.eye_mark_tip"><input id="eyeOverlay29" type="checkbox" checked><span data-i18n="capture.eye_marks">原片标记</span></label>
+          </div>
+          <div class="eyeButtons29">
+            <button type="button" class="btn-secondary small" id="saveEyeVmd29" title="单独导出 MMD 両目骨骼动画，不含身体与表情" data-i18n-title="capture.eye_vmd_tip" data-i18n="capture.eye_vmd">眼球 VMD</button>
+            <button type="button" class="btn-secondary small" id="saveEyeCsv29" title="逐帧导出相对头部的水平、垂直角度和识别点" data-i18n-title="capture.eye_csv_tip" data-i18n="capture.csv">逐帧 CSV</button>
+          </div>
+          <div id="eyeRigHint29" class="setting-help hidden"></div>
+        </div>
+      </div>
+      <section id="faces30" aria-label="眼部动作和表情" aria-busy="false" data-i18n-label="capture.facial">
+        <div class="eye29 facePart30" id="eyelidPart30">
+          <div class="setting-row">
+            <div>
+              <div class="setting-label" data-i18n="capture.lids">眼部动作捕捉</div>
+              <div class="setting-help" id="eyelidHelp30" data-i18n="capture.lid_help">眨眼、单眼闭合、眯眼和睁大</div>
+            </div>
+            <button type="button" class="toggle" id="eyelidTracking30" role="switch" aria-label="眼部动作捕捉" aria-checked="false"
+                    aria-describedby="eyelidHelp30" title="左右眼分别捕捉，眼球方向由上方的眼球追踪控制" data-i18n-label="capture.lids" data-i18n-title="capture.lid_tip"><span class="toggle-knob"></span></button>
+          </div>
+          <div class="eyeStatus29 hidden" id="eyelidStatus30" role="status"></div>
+          <div id="eyelidTools30" class="hidden">
+            <div class="readout30" id="eyelidReadout30"></div>
+            <div class="eyeButtons29">
+              <button type="button" class="btn-secondary small" id="saveEyelidVmd30" title="单独保存眼睑变形，保留眼球和身体动作" data-i18n-title="capture.lid_vmd_tip" data-i18n="capture.lid_vmd">眼部 VMD</button>
+              <button type="button" class="btn-secondary small" id="saveEyelidCsv30" title="保存左右眼的闭合、收紧和睁大程度" data-i18n-title="capture.lid_csv_tip" data-i18n="capture.csv">逐帧 CSV</button>
+            </div>
+          </div>
+        </div>
+        <div class="eye29 facePart30" id="expressionPart30">
+          <div class="setting-row">
+            <div>
+              <div class="setting-label" data-i18n="capture.expression">表情捕捉</div>
+              <div class="setting-help" id="expressionHelp30" data-i18n="capture.expr_help">眉毛、嘴型、脸颊和下颌</div>
+            </div>
+            <button type="button" class="toggle" id="expressionTracking30" role="switch" aria-label="表情捕捉" aria-checked="false"
+                    aria-describedby="expressionHelp30" title="从画面捕捉眉毛与口面动作，保留独立的眼部设置" data-i18n-label="capture.expression" data-i18n-title="capture.expr_tip"><span class="toggle-knob"></span></button>
+          </div>
+          <div class="eyeStatus29 hidden" id="expressionStatus30" role="status"></div>
+          <div id="expressionTools30" class="hidden">
+            <div class="readout30" id="expressionReadout30"></div>
+            <div class="eyeButtons29">
+              <button type="button" class="btn-secondary small" id="saveExpressionVmd30" title="单独保存表情变形，适合叠加到 MMD 动作" data-i18n-title="capture.expr_vmd_tip" data-i18n="capture.expr_vmd">表情 VMD</button>
+              <button type="button" class="btn-secondary small" id="saveExpressionCsv30" title="保存眉毛、嘴部、脸颊和下颌的逐帧系数" data-i18n-title="capture.expr_csv_tip" data-i18n="capture.csv">逐帧 CSV</button>
+            </div>
+          </div>
+        </div>
+        <div id="faceInfo30" class="hidden">
+          <progress id="faceProgress30" max="100" class="hidden" aria-label="面部捕捉进度" data-i18n-label="capture.face_progress"></progress>
+          <div class="faceLine30">
+            <label id="faceMarkRow30" class="hidden"><input type="checkbox" id="faceOverlay30" checked><span data-i18n="capture.outline">原片轮廓</span></label>
+            <button type="button" id="faceRetry30" class="btn-secondary small hidden">重试</button>
+          </div>
+          <div id="faceHint30" class="setting-help hidden"></div>
+        </div>
+      </section>
       <div class="field-grid core-settings">
         <label class="field" title="引导强度（CFG）" data-i18n-title="settings.cfg_hint">
           <span data-i18n="settings.cfg">引导强度</span>
@@ -181,10 +267,24 @@
         <input class="input" id="optVggt" type="number" min="1" max="120" step="1" value="10">
       </label>
       <p class="setting-help" id="cameraHint" data-i18n="camera.static_hint">仅平移、推拉或缩放通常选固定机位。镜头明显转向、俯仰或滚转时，选运动相机。</p>
+      <div class="setting-row">
+        <div>
+          <div class="setting-label" data-i18n="capture.auto_camera">自动单独输出摄像机</div>
+          <div class="setting-help" data-i18n="capture.camera_help">动捕完成后分析镜头，另存总轨、分机位和切换表。</div>
+        </div>
+        <button type="button" id="autoCamera28" class="toggle" role="switch" aria-label="自动单独输出摄像机" aria-checked="false" data-i18n-label="capture.auto_camera"><span class="toggle-knob"></span></button>
+      </div>
+      <label id="cameraNameRow28" class="name28 hidden"><span data-i18n="capture.camera_name">相机文件名</span>
+        <input class="input" id="cameraName28" value="camera" placeholder="camera" maxlength="44" autocomplete="off">
+      </label>
       <div class="source-camera-bar hidden" id="sourceCameraBar" role="group" aria-labelledby="sourceCameraTitle">
         <div class="source-camera-heading">
           <strong id="sourceCameraTitle" data-i18n="camera.workspace">相机反求（实验性）</strong>
           <span class="source-camera-operation" id="sourceCameraOperation" role="status"></span>
+        </div>
+        <div class="hidden" id="cameraFileRow28">
+          <button type="button" id="cameraManage28" class="btn-secondary small" disabled data-i18n="capture.manage">单独保存相机</button>
+          <span class="setting-help" id="cameraSummary28"></span>
         </div>
         <div class="source-camera-actions">
           <button type="button" class="btn-secondary small" id="sourceCameraRetry" disabled>生成相机</button>
@@ -199,6 +299,7 @@
                 <button type="button" data-camera-format="vmd">VMD</button>
                 <button type="button" data-camera-format="npz">NPZ</button>
               </div>
+              <button type="button" id="fitCamera28" class="hidden" data-camera-format="vmd" title="每个镜头统一微调位置和倾角，单独下载。原始轨迹保留。" data-i18n-title="capture.fit_tip" data-i18n="capture.fit">适配当前 PMX 构图 · VMD</button>
               <button type="button" id="sourceCameraExportPair" data-i18n="camera.export_pair">导出动作和相机…</button>
             </div>
           </details>
@@ -222,6 +323,11 @@
       <hr class="property-divider">
       <p class="setting-help" id="rangeSummary"></p>
       <button type="button" class="btn-primary block run-btn" id="btnSubmit" disabled data-i18n="settings.generate">生成 3D 动作</button>
+      <details class="refine28">
+        <summary><span data-i18n="capture.controls">手势与头颈优化</span> <span id="detailState28" class="num">5 / 6</span></summary>
+        <div id="motionOptions28"></div>
+        <div class="setting-help"><span id="alignmentHint31"></span><span data-i18n="capture.rerun">已有任务需重跑才会应用新设置。</span></div>
+      </details>
       <div class="generation-options">
         <div class="field camera-mode slider-field">
           <label for="optSmoothing" data-i18n="settings.smoothing">滤波强度</label>
@@ -466,8 +572,13 @@
         <button type="button" class="gizmo-y opposite" data-view="front" title="前视" aria-label="前视" data-i18n-title="view.front" data-i18n-label="view.front"></button>
         <button type="button" class="gizmo-z opposite" data-view="bottom" title="底视" aria-label="底视" data-i18n-title="view.bottom" data-i18n-label="view.bottom"></button>
       </div>
+      <div id="compareState28" role="status" class="hidden"></div>
       <div class="viewer-empty" id="viewerEmpty" data-i18n="view.empty">导入视频后，点击「生成 3D 动作」</div>
       <div class="viewer-tools hidden" id="viewerTools">
+        <select id="skeletonMode28" class="select" aria-label="骨架来源" disabled data-i18n-label="capture.skeleton">
+          <option value="source" data-i18n="capture.source_rig">原动作骨架</option>
+          <option value="target" data-i18n="capture.target_rig">角色骨架</option>
+        </select>
         <label title="在模型表面叠加 SMPL-H 骨架和关节" id="skeletonOverlayLabel" data-i18n-title="view.skeleton_hint"><input type="checkbox" id="optSkeleton" checked disabled> <span data-i18n="view.skeleton">骨架</span></label>
         <label title="用 Blender 风格的八面体显示骨骼" data-i18n-title="view.cones_hint"><input type="checkbox" id="optBoneCones" disabled> <span data-i18n="view.cones">锥体骨骼</span></label>
         <label title="勾选显示人物表面，取消勾选只显示骨架" data-i18n-title="view.skin_hint"><input type="checkbox" id="optSkin" checked disabled> <span data-i18n="view.skin">蒙皮</span></label>
@@ -481,7 +592,21 @@
 
   <section class="timeline-editor" aria-label="时间轴" data-i18n-label="timeline.title">
     <div class="timeline-head">
+      <div class="reviewHead28">
       <h3 class="card-title editor-title"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4v4l2.5 1.5"/></svg><span data-i18n="timeline.title">时间轴</span></h3>
+        <div class="hidden" id="reviewTools28">
+          <select id="reviewFilter28" class="select" aria-label="筛选动作标记" title="红色突跳 · 橙色指节与碰撞 · 黄色低可信 · 蓝色自动调整" data-i18n-label="capture.filter" data-i18n-title="capture.legend">
+            <option value="all" data-i18n="capture.all">全部标记</option>
+            <option value="red" data-i18n="capture.jump">突跳</option>
+            <option value="orange" data-i18n="capture.joints">指节与碰撞</option>
+            <option value="yellow" data-i18n="capture.weak">低可信</option>
+            <option value="blue" data-i18n="capture.adjust">自动调整</option>
+          </select>
+          <button type="button" id="markerPrev28" class="btn-secondary small" title="上一个标记" aria-label="上一个标记" data-i18n-label="capture.previous" data-i18n-title="capture.previous">‹</button>
+          <select id="markerList28" class="select" aria-label="跳转到动作标记" data-i18n-label="capture.goto"></select>
+          <button type="button" id="markerNext28" class="btn-secondary small" title="下一个标记" aria-label="下一个标记" data-i18n-label="capture.next" data-i18n-title="capture.next">›</button>
+        </div>
+      </div>
       <div class="controls" id="controls">
         <button type="button" class="editor-icon transport" data-frame-action="first" title="首帧" aria-label="首帧" disabled data-i18n-title="timeline.first" data-i18n-label="timeline.first"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3v10m9-9L6 8l6 4z"/></svg></button>
         <button type="button" class="editor-icon transport" data-frame-action="previous" title="上一帧" aria-label="上一帧" disabled data-i18n-title="timeline.prev" data-i18n-label="timeline.prev"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 4-5 4 5 4"/></svg></button>
@@ -506,6 +631,8 @@
         </select>
       </div>
       <span class="timeline-meta">
+        <span id="here28" class="hidden"></span>
+        <button type="button" id="toggleBefore28" class="btn-secondary small hidden" aria-pressed="false" title="切换本次动作优化前后的预览，不改动导出或手动编辑" data-i18n-title="capture.compare_tip" data-i18n="capture.before">看修正前</button>
         <span class="timeline-rate" id="timelineRange">30 FPS</span>
       </span>
     </div>
@@ -522,6 +649,7 @@
     </div>
     <div class="timeline-track" id="timelineTrack" tabindex="0">
       <div class="timeline-ticks num" id="timelineTicks" aria-hidden="true"></div>
+      <canvas id="reviewTrack28" class="hidden" aria-label="动作标记，点击跳转" data-i18n-label="capture.markers"></canvas>
       <div class="motion-strip">
         <button type="button" tabindex="-1" class="timeline-channels-toggle hidden" id="btnKeyframeChannels" aria-expanded="false"
                 title="展开/收起各通道关键帧（每行一根骨，菱形为关键帧）" aria-label="关键帧通道" data-i18n-title="keyframes.channels_hint" data-i18n-label="keyframes.channels">
@@ -720,6 +848,8 @@
       </select>
     </label>
     <p class="setting-help export-format-hint" id="motionExportHint"></p>
+    <p class="setting-help hidden" id="eyeExportHint29" role="status"></p>
+    <p class="setting-help hidden" id="faceExportHint30" role="status"></p>
     <div id="exportKeyframeOptions">
       <label class="fbx-export-skin">
         <input type="checkbox" id="optimizeKeyframes" aria-describedby="exportKeyframeHint" checked>
@@ -729,7 +859,8 @@
     </div>
     <div id="pairedCameraOptions">
       <label class="fbx-export-skin"><input type="checkbox" id="includeCamera"> <span data-i18n="export.include_camera">同时导出摄像机</span></label>
-      <p class="setting-help" id="pairedCameraHint"></p>
+      <label id="exportNameRow28" class="name28 hidden"><span data-i18n="capture.camera_name">相机文件名</span><input class="input" id="exportName28" maxlength="44" placeholder="camera" aria-label="导出相机文件名" data-i18n-label="capture.file"></label>
+            <p class="setting-help" id="pairedCameraHint"></p>
     </div>
     <div id="mixamoRigOptions" class="character-file hidden">
       <select class="input" id="mixamoRig" aria-label="骨架" data-i18n-label="export.fbx_rig">
@@ -1018,6 +1149,19 @@
     data-i18n-label="retarget.resize" data-i18n-title="retarget.resize"></button>
 </dialog>
 
+<dialog id="cameraDialog28" aria-labelledby="cameraTitle28">
+  <form id="cameraForm28">
+    <header><strong id="cameraTitle28" data-i18n="capture.save_camera">单独保存摄像机</strong><button type="button" id="closeCamera28" class="btn-secondary small" aria-label="关闭相机文件窗口" data-i18n-label="capture.close">×</button></header>
+    <p id="cameraAbout28"></p>
+    <label class="name28"><span data-i18n="capture.master">总轨文件名</span><input class="input" id="cameraBase28" aria-label="总轨文件名" placeholder="camera" maxlength="44" autocomplete="off" data-i18n-label="capture.master"></label>
+    <div id="cameraViews28"></div>
+    <p class="setting-help" data-i18n="capture.camera_note">只填文件名，不含扩展名。机位按画面与视角推测，可能与实际相机数量不同。相机文件与原始人体动作对齐。</p>
+    <div id="cameraMessage28" role="status"></div>
+    <footer><button class="btn-secondary" id="saveNames28" type="submit" data-i18n="capture.save_as">另存为</button>
+    <button class="btn-secondary hidden" id="renameFiles28" type="submit" data-i18n="capture.rename">重命名</button>
+    <button class="btn-primary" id="download28" type="button" disabled data-i18n="capture.download">下载相机包</button></footer>
+  </form>
+</dialog>
 <script type="module" src="/static/js/main.js"></script>
 </body>
 </html>
