@@ -195,15 +195,23 @@ def _overlay(root, job):
     with np.errstate(invalid='ignore', over='ignore'):
         xy, visible, _ = body_evidence(points, K, eligible, hw)
     observed = _pixels(xy, visible)
+    details = None
+    try:
+        from .preview_keypoints import landmarks
+        details = landmarks(root, first, points, K, hw, eligible)
+    except _CACHE_ERRORS:
+        pass  # optional detail must never remove a usable body overlay
     if observed is None:
-        return None
+        if not details or not any(any(rows) for rows in details.values()):
+            return None
+        observed = [[None]*len(SM) for _ in range(count)]
     projected = None
     if camera is not None:
         try:
             projected = _projected(root, camera, report, visible)
         except _CACHE_ERRORS:
             pass
-    return dict(start=first, end=last, fps=30, image_size_hw=hw.tolist(), observed=observed, projected=projected)
+    return dict(start=first, end=last, fps=30, image_size_hw=hw.tolist(), observed=observed, projected=projected, details=details)
 
 
 def preview_overlay(directory, job):
